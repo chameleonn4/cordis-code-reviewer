@@ -1,0 +1,456 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Context } from 'cordis';
+import { LLMService } from '../src/plugins/services/llm.js';
+
+describe('LLMService', () => {
+  let ctx: Context | undefined;
+
+  afterEach(async () => {
+    await ctx?.stop();
+    ctx = undefined;
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('selects the AIXJ profile through the LLM Cordis plugin and allows model overrides', async () => {
+    vi.stubEnv('AIXJ_API_KEY', 'test-key');
+
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'aixj', model: 'test-aixj-model' });
+    await ctx.start();
+
+    expect(ctx.llm.config).toMatchObject({
+      provider: 'aixj',
+      baseURL: 'https://aixj.vip/v1',
+      apiKeyEnv: 'AIXJ_API_KEY',
+      model: 'test-aixj-model',
+    });
+    expect(ctx.llm.experimentSettings.model).toBe('test-aixj-model');
+    expect(ctx.llm.experimentSettings.rateLimitRetryMaxAttempts).toBe(0);
+  });
+
+  it('forwards JSON response mode to the OpenAI-compatible API', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"findings":[]}' } }],
+          model: 'test-model',
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      defaultThinking: 'disabled',
+    });
+    await ctx.start();
+
+    await ctx.llm.askDetailed('Return JSON', 'JSON only', {
+      responseFormat: { type: 'json_object' },
+    });
+
+    const request = fetchMock.mock.calls[0]?.[1];
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      response_format: { type: 'json_object' },
+      model: 'test-model',
+      thinking: { type: 'disabled' },
+    });
+  });
+
+  it('preserves response termination and empty-content diagnostics', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            choices: [{
+              finish_reason: 'length',
+              message: { content: '', reasoning_content: 'internal reasoning' },
+            }],
+            model: 'test-model',
+            usage: { prompt_tokens: 8, completion_tokens: 12, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+    );
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+    });
+    await ctx.start();
+
+    await expect(ctx.llm.askDetailed('Return JSON')).resolves.toMatchObject({
+      content: '',
+      finishReason: 'length',
+      reasoningContentLength: 'internal reasoning'.length,
+      refusalPresent: false,
+    });
+  });
+
+  it('uses environment overrides for reproducible experiment settings', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    vi.stubEnv('TEST_LLM_TEMPERATURE', '0.25');
+    vi.stubEnv('TEST_LLM_MAX_TOKENS', '4096');
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      defaultTemperature: 0.7,
+      defaultTemperatureEnv: 'TEST_LLM_TEMPERATURE',
+      defaultMaxTokens: 2000,
+      defaultMaxTokensEnv: 'TEST_LLM_MAX_TOKENS',
+    });
+    await ctx.start();
+
+    expect(ctx.llm.experimentSettings).toEqual({
+      model: 'test-model',
+      temperature: 0.25,
+      maxTokens: 4096,
+      rateLimitRetryPolicy: 'fixed_delay_max_retries',
+      rateLimitRetryBaseDelayMs: 300000,
+      rateLimitRetryMaxDelayMs: 300000,
+      rateLimitRetryMaxAttempts: 5,
+      maxConcurrentRequests: 3,
+      transientRetryMaxAttempts: 2,
+      transientRetryBaseDelayMs: 5000,
+      transientRetryMaxDelayMs: 30000,
+    });
+  });
+
+  it('waits and retries 429 responses, exposing retry metrics', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('overloaded', { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'ok' } }],
+            model: 'test-model',
+            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      rateLimitRetryBaseDelayMs: 1,
+      rateLimitRetryMaxDelayMs: 1,
+      rateLimitRetryMaxAttempts: 5,
+    });
+    await ctx.start();
+
+    const result = await ctx.llm.askDetailed('retry');
+    expect(result).toMatchObject({ content: 'ok', rateLimitRetries: 1 });
+    expect(result.rateLimitWaitMs).toBeGreaterThanOrEqual(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops after the configured maximum number of 429 retries', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response('overloaded', { status: 429 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      rateLimitRetryBaseDelayMs: 1,
+      rateLimitRetryMaxDelayMs: 1,
+      rateLimitRetryMaxAttempts: 2,
+    });
+    await ctx.start();
+
+    await expect(ctx.llm.askDetailed('retry limit')).rejects.toThrow(
+      '超过最大重试次数 2',
+    );
+    // 初始请求 + 2 次重试。
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps non-429 HTTP errors fail-fast', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response('bad request', { status: 400 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+    });
+    await ctx.start();
+
+    await expect(ctx.llm.askDetailed('fail')).rejects.toThrow('LLM API错误 (400)');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient network failures with separate metrics', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'ok' } }],
+            model: 'test-model',
+            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      transientRetryMaxAttempts: 1,
+      transientRetryBaseDelayMs: 20,
+      transientRetryMaxDelayMs: 20,
+    });
+    await ctx.start();
+
+    const result = await ctx.llm.askDetailed('retry network');
+    expect(result).toMatchObject({ content: 'ok', transientRetries: 1 });
+    expect(result.transientWaitMs).toBeGreaterThanOrEqual(15);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits concurrent requests at the LLM service boundary', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    let active = 0;
+    let maximum = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      active++;
+      maximum = Math.max(maximum, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'ok' } }],
+          model: 'test-model',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 2,
+    });
+    await ctx.start();
+
+    await Promise.all([
+      ctx.llm.askDetailed('one'),
+      ctx.llm.askDetailed('two'),
+      ctx.llm.askDetailed('three'),
+    ]);
+    expect(maximum).toBe(2);
+  });
+
+  it('shares the account concurrency limit across independent service instances', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'shared-test-key');
+    let active = 0;
+    let maximum = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      active++;
+      maximum = Math.max(maximum, active);
+      await new Promise((resolve) => setTimeout(resolve, 8));
+      active--;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'test-model' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = new Context();
+    const second = new Context();
+    ctx = first;
+    first.plugin(LLMService, {
+      baseURL: 'https://llm.shared.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 3,
+    });
+    second.plugin(LLMService, {
+      baseURL: 'https://llm.shared.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 3,
+    });
+    await first.start();
+    await second.start();
+
+    await Promise.all([
+      first.llm.askDetailed('one'),
+      first.llm.askDetailed('two'),
+      first.llm.askDetailed('three'),
+      second.llm.askDetailed('four'),
+      second.llm.askDetailed('five'),
+      second.llm.askDetailed('six'),
+    ]);
+    expect(maximum).toBe(3);
+    await second.stop();
+  });
+
+  it('does not hand queued permits forward when another instance lowers the shared cap', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'shared-downshift-key');
+    let active = 0;
+    let capReduced = false;
+    let maximumAfterReduction = 0;
+    const releaseResponses: Array<() => void> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      active++;
+      if (capReduced) maximumAfterReduction = Math.max(maximumAfterReduction, active);
+      return await new Promise<Response>((resolve) => {
+        releaseResponses.push(() => {
+          active--;
+          resolve(new Response(
+            JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'test-model' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = new Context();
+    const lowerCap = new Context();
+    ctx = first;
+    first.plugin(LLMService, {
+      baseURL: 'https://llm.downshift.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 3,
+    });
+    await first.start();
+
+    const pending = Array.from({ length: 5 }, (_, index) => first.llm.askDetailed(`request-${index}`));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+
+    lowerCap.plugin(LLMService, {
+      baseURL: 'https://llm.downshift.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 1,
+    });
+    await lowerCap.start();
+    capReduced = true;
+
+    releaseResponses[0]!();
+    releaseResponses[1]!();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    releaseResponses[2]!();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(maximumAfterReduction).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    for (const release of releaseResponses.slice(3)) release();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+    releaseResponses[4]!();
+    await Promise.all(pending);
+    await lowerCap.stop();
+  });
+
+  it('shares a 429 cooldown across service instances', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'shared-cooldown-key');
+    let rejectFirstResponse!: (response: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => { rejectFirstResponse = resolve; });
+    const requestTimes: number[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      requestTimes.push(Date.now());
+      if (requestTimes.length === 1) return await firstResponse;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'test-model' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = new Context();
+    const second = new Context();
+    ctx = first;
+    for (const serviceContext of [first, second]) {
+      serviceContext.plugin(LLMService, {
+        baseURL: 'https://llm.cooldown.invalid',
+        apiKeyEnv: 'TEST_LLM_API_KEY',
+        model: 'test-model',
+        maxConcurrentRequests: 1,
+        rateLimitRetryBaseDelayMs: 1,
+        rateLimitRetryMaxDelayMs: 1,
+        rateLimitRetryMaxAttempts: 5,
+      });
+      await serviceContext.start();
+    }
+
+    const firstCall = first.llm.askDetailed('first');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const secondCall = second.llm.askDetailed('second');
+    rejectFirstResponse(new Response('overloaded', { status: 429, headers: { 'Retry-After': '1' } }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await Promise.all([firstCall, secondCall]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(requestTimes[1]! - requestTimes[0]!).toBeGreaterThanOrEqual(900);
+    await second.stop();
+  });
+
+  it('cancels a 429 cooldown wait when the Cordis context stops', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response('overloaded', {
+        status: 429,
+        headers: { 'Retry-After': '60' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+    });
+    await ctx.start();
+
+    const pending = ctx.llm.askDetailed('cancel during cooldown');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await ctx.stop();
+
+    await expect(pending).rejects.toThrow('LLM 请求已取消');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

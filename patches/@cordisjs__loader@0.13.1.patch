@@ -1,0 +1,95 @@
+diff --git a/lib/loader.js b/lib/loader.js
+index 80dd8152a886b2c371e963a8d52c2fef9a9f3c32..3b83a70c8e94f7d4db3639d9c278fb9cd38e20c2 100644
+--- a/lib/loader.js
++++ b/lib/loader.js
+@@ -538,6 +538,7 @@ import { Inject } from "@cordisjs/core";
+ import { filterKeys } from "cosmokit";
+ var name = "inject";
+ function apply(ctx) {
++  const loader = ctx.get("loader");
+   function getRequired(entry) {
+     return filterKeys(Inject.resolve(entry.options.inject), (_, meta) => meta.required);
+   }
+@@ -559,13 +560,13 @@ function apply(ctx) {
+     }
+   });
+   ctx.on("internal/before-service", (name3) => {
+-    for (const entry of ctx.loader.entries()) {
++    for (const entry of loader.entries()) {
+       if (!(name3 in getRequired(entry))) continue;
+       entry.refresh();
+     }
+   }, { global: true });
+   ctx.on("internal/service", (name3) => {
+-    for (const entry of ctx.loader.entries()) {
++    for (const entry of loader.entries()) {
+       if (!(name3 in getRequired(entry))) continue;
+       entry.refresh();
+     }
+@@ -637,6 +638,7 @@ var GlobalRealm = class extends Realm {
+ };
+ var name2 = "isolate";
+ function apply2(ctx) {
++  const loader = ctx.get("loader");
+   const realms = /* @__PURE__ */ Object.create(null);
+   function access2(entry, key, create = false) {
+     let realm;
+@@ -718,7 +720,7 @@ function apply2(ctx) {
+       if (active && entry.options.isolate?.[key] === label) continue;
+       const realm = realms[label];
+       if (!realm) continue;
+-      for (const entry2 of ctx.loader.entries()) {
++      for (const entry2 of loader.entries()) {
+         if (entry2.options.isolate?.[key] === realm.label) return;
+       }
+       realm.delete(key);
+diff --git a/src/config/inject.ts b/src/config/inject.ts
+index 84001fa879accc86dd18905483554bc7b3cc8060..2d39ee7b2013fbe03be3d7daf0b3e5b9e330be69 100644
+--- a/src/config/inject.ts
++++ b/src/config/inject.ts
+@@ -11,6 +11,7 @@ declare module './entry.ts' {
+ export const name = 'inject'
+ 
+ export function apply(ctx: Context) {
++  const loader = ctx.get('loader')
+   function getRequired(entry: Entry) {
+     return filterKeys(Inject.resolve(entry.options.inject), (_, meta) => meta.required)
+   }
+@@ -35,14 +36,14 @@ export function apply(ctx: Context) {
+   })
+ 
+   ctx.on('internal/before-service', (name) => {
+-    for (const entry of ctx.loader.entries()) {
++    for (const entry of loader.entries()) {
+       if (!(name in getRequired(entry))) continue
+       entry.refresh()
+     }
+   }, { global: true })
+ 
+   ctx.on('internal/service', (name) => {
+-    for (const entry of ctx.loader.entries()) {
++    for (const entry of loader.entries()) {
+       if (!(name in getRequired(entry))) continue
+       entry.refresh()
+     }
+diff --git a/src/config/isolate.ts b/src/config/isolate.ts
+index e06116c7da9cd411786cf12fac83124e58bf0d87..bd450073b3d4d9e3d02001b4d7d7b0573848f638 100644
+--- a/src/config/isolate.ts
++++ b/src/config/isolate.ts
+@@ -72,6 +72,7 @@ export class GlobalRealm extends Realm {
+ export const name = 'isolate'
+ 
+ export function apply(ctx: Context) {
++  const loader = ctx.get('loader')
+   const realms: Dict<GlobalRealm> = Object.create(null)
+ 
+   function access(entry: Entry, key: string, create: true): symbol
+@@ -173,7 +174,7 @@ export function apply(ctx: Context) {
+       if (!realm) continue
+ 
+       // realm garbage collection
+-      for (const entry of ctx.loader.entries()) {
++      for (const entry of loader.entries()) {
+         // has reference to this realm
+         if (entry.options.isolate?.[key] === realm.label) return
+       }

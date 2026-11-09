@@ -1,0 +1,39 @@
+{
+  "name": "@cordis-reviewer/core",
+  "version": "0.1.0",
+  "description": "核心服务和类型定义",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "dev": "tsc --watch",
+    "clean": "tsc --build --clean",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo:cordis": "npx tsx demo/cordis-architecture.ts",
+    "demo:pool": "npx tsx demo/pool-concurrency.ts",
+    "demo:llm": "npx tsx demo/llm-review.ts",
+    "start:cordis": "pnpm build && node --expose-internals cordis-start.mjs",
+    "review:local": "node --expose-internals --import tsx scripts/review-local.ts",
+    "review:baseline": "node --expose-internals --import tsx scripts/review-baseline.ts",
+    "benchmark:aacr": "node --expose-internals --import tsx scripts/benchmark-aacr.ts",
+    "dashboard": "node --import tsx scripts/experiment-dashboard.ts"
+  },
+  "dependencies": {
+    "@cordisjs/loader": "^0.13.1",
+    "cordis": "^3.18.0",
+    "dotenv": "^16.6.1",
+    "pg": "^8.11.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.10.9"
+  }
+}

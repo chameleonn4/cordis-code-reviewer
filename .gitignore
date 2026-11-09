@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Testing
+coverage/
+.vitest/
+.pytest_cache/
+*.pyc
+
+# Environment
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary
+tmp/
+temp/
+*.tmp
+__pycache__/
+
+# External benchmark data and local evaluation artifacts
+aacr-bench-main/dataset/
+aacr-bench-main/evaluation/.env
+benchmark-results/
+packages/core/.cordis.*.yml
+
+# Machine-local package-manager state
+.allowed-builds
+.config/pnpm/approved-builds.json
+
+# This workspace uses pnpm-lock.yaml
+package-lock.json

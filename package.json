@@ -1,0 +1,43 @@
+{
+  "name": "cordis-code-reviewer",
+  "version": "0.1.0",
+  "description": "基于Cordis架构的智能代码审查Agent系统",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev": "pnpm -r --parallel dev",
+    "test": "pnpm -r test",
+    "test:split": "python scripts/tests/test_create_aacr_split.py",
+    "lint": "eslint packages/core/src packages/core/demo packages/core/scripts packages/core/tests --ext .ts,.tsx",
+    "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
+    "clean": "pnpm -r run clean && node --input-type=module -e \"import('node:fs').then(({ rmSync }) => rmSync('node_modules', { recursive: true, force: true }))\"",
+    "check-env": "node scripts/check-env.mjs",
+    "demo": "pnpm --filter @cordis-reviewer/core demo:cordis",
+    "demo:pool": "pnpm --filter @cordis-reviewer/core demo:pool",
+    "demo:llm": "pnpm --filter @cordis-reviewer/core demo:llm",
+    "review:local": "pnpm --filter @cordis-reviewer/core review:local",
+    "start:cordis": "pnpm --filter @cordis-reviewer/core start:cordis",
+    "benchmark:aacr": "pnpm --filter @cordis-reviewer/core benchmark:aacr",
+    "dashboard": "pnpm --filter @cordis-reviewer/core dashboard",
+    "cache:aacr": "python scripts/cache_aacr_code.py --split all"
+  },
+  "keywords": [
+    "cordis",
+    "code-review",
+    "ai-agent",
+    "static-analysis"
+  ],
+  "author": "白家赫",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@typescript-eslint/eslint-plugin": "^6.15.0",
+    "@typescript-eslint/parser": "^6.15.0",
+    "eslint": "^8.56.0",
+    "prettier": "^3.1.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
+  }
+}
