@@ -9,6 +9,14 @@ export interface VerifyFindingOptions {
   scopeLineTolerance?: number;
   /** Max line distance around [start, end] when matching verbatim code evidence inside the target snippet (0 = exact range). */
   evidenceLineTolerance?: number;
+  /** Disable changed-line scope gate (pure anti-hallucination mode). */
+  disableScopeGate?: boolean;
+  /** Match verbatim evidence anywhere across supplied target file snippets without line-window restriction. */
+  matchAnywhereInTarget?: boolean;
+  /** Minimum normalized character length required for verbatim evidence (default 5). */
+  minEvidenceChars?: number;
+  /** Relax strict `line === startLine` requirement as long as line numbers are positive integers. */
+  relaxLineAnchor?: boolean;
 }
 
 /**
@@ -21,16 +29,28 @@ export const RELAXED_VERIFY_OPTIONS: VerifyFindingOptions = {
   evidenceLineTolerance: 3,
 };
 
+/**
+ * Pure anti-hallucination L1 options (W11 C1 minimalist dual-system):
+ * Enforces ONLY basic output structure + verbatim target-file code existence,
+ * without scope distance, ±3 line window, or snippet boundary restrictions.
+ */
+export const ANTI_HALLUCINATION_ONLY_OPTIONS: VerifyFindingOptions = {
+  disableScopeGate: true,
+  matchAnywhereInTarget: true,
+  minEvidenceChars: 2,
+  relaxLineAnchor: true,
+};
+
 function lineRange(finding: ReviewFinding): [number, number] {
   const start = finding.startLine ?? finding.line ?? 0;
   return [start, finding.endLine ?? finding.line ?? start];
 }
 
-function invalidRange(finding: ReviewFinding): RejectionReason | undefined {
+function invalidRange(finding: ReviewFinding, relaxLineAnchor = false): RejectionReason | undefined {
   const [start, end] = lineRange(finding);
   if (!Number.isInteger(start) || start < 1) return 'invalid-line';
   if (!Number.isInteger(end) || end < start) return 'invalid-range';
-  if (finding.line !== undefined && finding.line !== start) return 'invalid-line';
+  if (!relaxLineAnchor && finding.line !== undefined && finding.line !== start) return 'invalid-line';
   return undefined;
 }
 
@@ -41,11 +61,11 @@ function invalidConfidence(finding: ReviewFinding): RejectionReason | undefined 
     ? undefined : 'invalid-confidence';
 }
 
-function structure(finding: ReviewFinding): RejectionReason | undefined {
+function structure(finding: ReviewFinding, options?: VerifyFindingOptions): RejectionReason | undefined {
   if (typeof finding.message !== 'string' || !finding.message.trim()) return 'invalid-message';
   if (!['critical', 'error', 'warning', 'info'].includes(finding.severity)) return 'invalid-severity';
   if (finding.category !== undefined && !Object.values(FindingCategory).includes(finding.category)) return 'invalid-category';
-  const invalid = invalidRange(finding);
+  const invalid = invalidRange(finding, options?.relaxLineAnchor ?? false);
   if (invalid) return invalid;
   return invalidConfidence(finding);
 }
@@ -56,12 +76,18 @@ function evidence(
   options?: VerifyFindingOptions,
 ): RejectionReason | undefined {
   if (finding.file !== context.filePath && finding.file !== context.relativePath) return 'file-mismatch';
+  if (typeof finding.code !== 'string') return 'evidence-not-found';
   const [start, end] = lineRange(finding);
+  const minChars = options?.minEvidenceChars ?? 5;
+  if (options?.matchAnywhereInTarget) {
+    return hasTargetEvidence(context, finding.code, start, end, 0, minChars, true)
+      ? undefined
+      : 'evidence-not-found';
+  }
   const containsRange = targetSnippets(context).some((item) =>
     item.source.startLine <= start && end <= item.source.endLine);
   if (!containsRange) return 'line-outside-context';
-  if (typeof finding.code !== 'string') return 'evidence-not-found';
-  return hasTargetEvidence(context, finding.code, start, end, options?.evidenceLineTolerance ?? 0)
+  return hasTargetEvidence(context, finding.code, start, end, options?.evidenceLineTolerance ?? 0, minChars, false)
     ? undefined
     : 'evidence-not-found';
 }
@@ -71,6 +97,7 @@ function scope(
   finding: ReviewFinding,
   options?: VerifyFindingOptions,
 ): RejectionReason | undefined {
+  if (options?.disableScopeGate) return undefined;
   const changed = context.changedLines ?? [];
   const deletionAnchors = context.deletionAnchorLines ?? [];
   if (changed.length === 0 && deletionAnchors.length === 0) return undefined;
@@ -96,7 +123,7 @@ export function verifyFinding(
 ): VerificationResult {
   const checks: VerificationStage[] = [];
   const gates: Array<[VerificationStage, () => RejectionReason | undefined]> = [
-    ['structure', () => structure(finding)],
+    ['structure', () => structure(finding, options)],
     ['evidence', () => evidence(context, finding, options)],
     ['scope', () => scope(context, finding, options)],
   ];

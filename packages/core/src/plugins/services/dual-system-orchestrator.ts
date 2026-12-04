@@ -24,7 +24,10 @@ import type {
 import type { Sys1DecisionConfig } from './sys1-decision.js';
 import type { ReviewBrainContext } from '../agents/review-brain-agent.js';
 import { Semaphore } from '../../utils/semaphore.js';
-import { RELAXED_VERIFY_OPTIONS } from './evidence-verifier.js';
+import {
+  ANTI_HALLUCINATION_ONLY_OPTIONS,
+  RELAXED_VERIFY_OPTIONS,
+} from './evidence-verifier.js';
 import {
   buildHolisticPrSiblingContext,
   buildPrChangeMap,
@@ -73,6 +76,8 @@ export interface DualSystemReviewOptions {
   enableCritic?: boolean;
   /** Skip Sys1 L2 Gatekeeper (keep Sys1 only for triage when Critic handles precision). */
   skipSys1Gate?: boolean;
+  /** L1 evidence gate strictness ('relaxed' default vs 'anti-hallucination-only'). */
+  l1Mode?: 'relaxed' | 'anti-hallucination-only';
   /** Optional Critic threshold overrides. */
   criticOptions?: {
     confirmThreshold?: number;
@@ -326,6 +331,9 @@ export class DualSystemOrchestratorService extends Service {
     const retrievalProfile = options.retrievalProfile ?? 'v4';
     const enableCritic = options.enableCritic ?? false;
     const skipSys1Gate = options.skipSys1Gate ?? enableCritic;
+    const l1Mode = options.l1Mode ?? 'relaxed';
+    const l1VerifyOpts =
+      l1Mode === 'anti-hallucination-only' ? ANTI_HALLUCINATION_ONLY_OPTIONS : RELAXED_VERIFY_OPTIONS;
     const isV4Retrieval = retrievalProfile === 'v4';
     const nonCodeRe = isV4Retrieval ? NON_CODE_FILE_RE : NON_CODE_FILE_V3_RE;
     const errors: string[] = [];
@@ -428,6 +436,7 @@ export class DualSystemOrchestratorService extends Service {
         try {
           const context = buildDiffAgentContext(fileChange, diff, prTitle, spec);
           context.hunterMode = hunterMode;
+          context.l1Mode = l1Mode;
           if (enablePrChangeMap) {
             const changeMap = isV4Retrieval
               ? buildPrChangeMap(diff, fileChange.path, 4000, 32, 3)
@@ -542,9 +551,9 @@ export class DualSystemOrchestratorService extends Service {
             return;
           }
 
-          // L1 Deterministic Evidence Gate (anti-hallucination verbatim code + ±3 line cross-line & deletion-anchor tolerance)
+          // L1 Deterministic Evidence Gate
           const l1Verified = (result.candidates ?? result.findings).filter(
-            (f) => this.ctx.evidenceVerifier.verify(context, f, RELAXED_VERIFY_OPTIONS).status === 'verified',
+            (f) => this.ctx.evidenceVerifier.verify(context, f, l1VerifyOpts).status === 'verified',
           );
 
           if (l1Verified.length > 0) {

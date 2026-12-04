@@ -11,7 +11,11 @@
 import { Context, Service } from 'cordis';
 import { BaseAgent } from './base-agent.js';
 import { renderContext, traceContext } from '../../context/document.js';
-import { RELAXED_VERIFY_OPTIONS, verifyFinding } from '../services/evidence-verifier.js';
+import {
+  ANTI_HALLUCINATION_ONLY_OPTIONS,
+  RELAXED_VERIFY_OPTIONS,
+  verifyFinding,
+} from '../services/evidence-verifier.js';
 import {
   assertCompleteReviewResponse,
   reviewRetryPrompt,
@@ -147,6 +151,8 @@ export interface ReviewBrainContext extends AgentContext {
   dualSystemSpec?: DualSystemSpec;
   /** Override hunter mode ('precision' vs 'high-recall'). */
   hunterMode?: 'precision' | 'high-recall';
+  /** L1 verification strictness ('relaxed' default vs 'anti-hallucination-only'). */
+  l1Mode?: 'relaxed' | 'anti-hallucination-only';
   /** Compact PR-wide cross-file change map injected into every active file. */
   prChangeMap?: string;
   /** Compact sibling PR diffs for small/medium PRs (supporting context only). */
@@ -219,9 +225,13 @@ export class ReviewBrainAgent extends BaseAgent {
           .filter((item): item is ReviewFinding => Boolean(item))
           .slice(0, maxPerFile);
 
-        // L1 deterministic evidence gate (verbatim anti-hallucination + ±3 line cross-line & deletion-anchor tolerance)
+        // L1 deterministic evidence gate
+        const verifyOpts =
+          context.l1Mode === 'anti-hallucination-only'
+            ? ANTI_HALLUCINATION_ONLY_OPTIONS
+            : RELAXED_VERIFY_OPTIONS;
         const verified = candidates.filter(
-          (f) => verifyFinding(context, f, RELAXED_VERIFY_OPTIONS).status === 'verified',
+          (f) => verifyFinding(context, f, verifyOpts).status === 'verified',
         );
         return {
           candidates,

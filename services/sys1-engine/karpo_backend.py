@@ -129,6 +129,7 @@ class KarpoSys1Engine:
         self.has_peft_adapter = False
         self.temp_triage: float = 1.0
         self.temp_gate: float = 1.0
+        self.causal_full_attn: bool = False
 
         # Optional Dev-calibrated checkpoint (calibrated readout head and/or PEFT LoRA adapter + temperature)
         if lora_path and os.path.isdir(lora_path):
@@ -158,9 +159,10 @@ class KarpoSys1Engine:
                     temp_cfg = json.load(tf)
                 self.temp_triage = max(0.25, float(temp_cfg.get("triage", temp_cfg.get("temperature", 1.0))))
                 self.temp_gate = max(0.25, float(temp_cfg.get("gate", 1.0)))
+                self.causal_full_attn = temp_cfg.get("task_type") == "triage_value"
                 print(
                     f"[sys1-karpo] Loaded post-hoc calibration temperatures from {temp_path}: "
-                    f"triage={self.temp_triage:.4f}, gate={self.temp_gate:.4f}"
+                    f"triage={self.temp_triage:.4f}, gate={self.temp_gate:.4f}, causal_v4={self.causal_full_attn}"
                 )
 
         self.lm = lm
@@ -275,8 +277,13 @@ class KarpoSys1Engine:
         text_pos_ids = pos_4d[0]
         rotary_pos_ids = pos_4d[1:]
         position_embeddings = text_model.rotary_emb(inputs_embeds, rotary_pos_ids)
+        full_mask = (
+            (torch.tril(torch.ones((T, T), device=device, dtype=torch.bool)).view(1, 1, T, T) & padding[:, None, None, :])
+            if self.causal_full_attn and self.has_lora
+            else padding[:, None, None, :].bool()
+        )
         mask_mapping = {
-            "full_attention": padding[:, None, None, :].bool(),
+            "full_attention": full_mask,
             "linear_attention": create_recurrent_attention_mask(
                 config=text_model.config,
                 inputs_embeds=inputs_embeds,

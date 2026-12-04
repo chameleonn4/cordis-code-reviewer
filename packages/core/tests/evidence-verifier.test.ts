@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createSourceDocument, snippet } from '../src/context/document.js';
-import { RELAXED_VERIFY_OPTIONS, verifyFinding } from '../src/plugins/services/evidence-verifier.js';
+import {
+  ANTI_HALLUCINATION_ONLY_OPTIONS,
+  RELAXED_VERIFY_OPTIONS,
+  verifyFinding,
+} from '../src/plugins/services/evidence-verifier.js';
 import { FindingCategory, type ReviewFinding } from '../src/types/index.js';
 import type { RejectionReason } from '../src/types/workflow.js';
 
@@ -222,6 +226,50 @@ describe('evidence verification gates', () => {
           RELAXED_VERIFY_OPTIONS,
         ),
       ).toMatchObject({ status: 'rejected', reason: 'line-not-changed' });
+    });
+
+    it('pure anti-hallucination mode rejects fake/cross-file code while removing scope and line-window limits', () => {
+      const ctx = multiLineSource();
+      ctx.snippets.push(
+        snippet('src/dep.ts', 'const depSecret = 123;', { side: 'head', revision: 'head' }, 'dependency', {
+          code: 'related',
+          detail: 'Dep',
+        })!,
+      );
+
+      // Still strictly rejects fabricated code
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const fake = user.bypass();' }),
+          ANTI_HALLUCINATION_ONLY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'evidence-not-found' });
+
+      // Still strictly rejects cross-file dependency code attributed to target file
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const depSecret = 123;' }),
+          ANTI_HALLUCINATION_ONLY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'evidence-not-found' });
+
+      // Allows real target-file verbatim code even when >3 lines away from changed lines or line-shifted
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 11, code: 'const farLine = extra + 1;' }),
+          ANTI_HALLUCINATION_ONLY_OPTIONS,
+        ).status,
+      ).toBe('verified');
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const farLine = extra + 1;' }),
+          ANTI_HALLUCINATION_ONLY_OPTIONS,
+        ).status,
+      ).toBe('verified');
     });
   });
 });

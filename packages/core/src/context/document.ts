@@ -85,9 +85,18 @@ export function hasTargetEvidence(
   line: number,
   endLine = line,
   lineTolerance = 0,
+  minEvidenceChars = 5,
+  anywhereInTarget = false,
 ): boolean {
   const normalized = evidence.replace(/\s+/g, ' ').trim();
-  if (normalized.length < 5) return false;
+  if (normalized.length < minEvidenceChars) return false;
+  if (anywhereInTarget) {
+    const fullNormalized = targetSnippets(context)
+      .map((item) => item.content)
+      .join('\n')
+      .replace(/\s+/g, ' ');
+    return fullNormalized.includes(normalized);
+  }
   const tol = Math.max(0, Math.floor(lineTolerance));
   return targetSnippets(context).some((item) => {
     if (line < item.source.startLine || endLine > item.source.endLine) return false;

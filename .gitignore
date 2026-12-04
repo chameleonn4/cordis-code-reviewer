@@ -54,6 +54,8 @@ __pycache__/
 datasets/martian-offline/repos/
 datasets/martian-offline/runs/
 datasets/martian-offline/cache/
+datasets/codereviewer-qe/
+.data/
 model/
 services/sys1-engine/.venv/
 services/sys1-engine/checkpoints/

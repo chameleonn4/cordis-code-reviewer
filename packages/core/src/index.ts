@@ -4,6 +4,7 @@ export * from './types/context.js';
 export * from './types/workflow.js';
 export * from './types/dual-system.js';
 export {
+  ANTI_HALLUCINATION_ONLY_OPTIONS,
   EvidenceVerifierService,
   RELAXED_VERIFY_OPTIONS,
   verifyFinding,
@@ -14,7 +15,13 @@ export {
 export { LLMService, type LLMConfig, type LLMProvider, type LLMReasoningEffort } from './plugins/services/llm.js';
 export { JudgeLLMService } from './plugins/services/judge-llm.js';
 export { CriticLLMService } from './plugins/services/critic-llm.js';
-export { Sys1DecisionService, type Sys1DecisionConfig, type Sys1HealthStatus } from './plugins/services/sys1-decision.js';
+export {
+  Sys1DecisionService,
+  inferStage1Lang,
+  stripGitDiffHeader,
+  type Sys1DecisionConfig,
+  type Sys1HealthStatus,
+} from './plugins/services/sys1-decision.js';
 export {
   DualSystemOrchestratorService,
   parseUnifiedDiff,

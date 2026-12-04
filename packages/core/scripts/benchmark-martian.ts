@@ -72,7 +72,9 @@ type ArmId =
   | 'V4-BARE-REPO'
   | 'V4-BASE'
   | 'V4-CRITIC-DAY0'
-  | 'V4-EVOLVED-DAYN';
+  | 'V4-EVOLVED-DAYN'
+  | 'C1-E0'
+  | 'C1-KARPO';
 
 interface ArmPreset {
   label: string;
@@ -91,6 +93,7 @@ interface ArmPreset {
       | 'retrievalProfile'
       | 'enableCritic'
       | 'skipSys1Gate'
+      | 'l1Mode'
       | 'criticOptions'
     >
   >;
@@ -298,6 +301,36 @@ const ARM_PRESETS: Record<ArmId, ArmPreset> = {
       retrievalProfile: 'v4',
       enableCritic: true,
       skipSys1Gate: true,
+    },
+  },
+  'C1-E0': {
+    label: 'C1-E0: Single-System Baseline (bcilite Diff-Only + Anti-Hallucination-Only L1, No Sys1)',
+    sys1: { enabled: false, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'diff-only',
+    defaultSpec: DEFAULT_DUAL_SYSTEM_SPEC,
+    orchestratorOptions: {
+      skipSys1Gate: true,
+      enableCritic: false,
+      l1Mode: 'anti-hallucination-only',
+    },
+  },
+  'C1-KARPO': {
+    label: 'C1-Karpo: Minimalist Agnes Dual-System (Zero-Shot Karpo Triage tau=0.64 + bcilite Diff-Only + Anti-Hallucination L1)',
+    sys1: {
+      enabled: true,
+      debias: false,
+      useLora: false,
+      enableTtt: false,
+      binaryValueTriage: false,
+      stage1AlignedPrompt: false,
+      triageSkipThreshold: 0.64,
+    },
+    contextMode: 'diff-only',
+    defaultSpec: DEFAULT_DUAL_SYSTEM_SPEC,
+    orchestratorOptions: {
+      skipSys1Gate: true,
+      enableCritic: false,
+      l1Mode: 'anti-hallucination-only',
     },
   },
   'V3-FAST': {

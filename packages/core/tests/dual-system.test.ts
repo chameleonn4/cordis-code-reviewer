@@ -25,7 +25,11 @@ import { EvidenceVerifierService } from '../src/plugins/services/evidence-verifi
 import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
 import { ReviewBrainAgent } from '../src/plugins/agents/review-brain-agent.js';
 import { ReviewCriticService } from '../src/plugins/services/review-critic.js';
-import { Sys1DecisionService } from '../src/plugins/services/sys1-decision.js';
+import {
+  Sys1DecisionService,
+  inferStage1Lang,
+  stripGitDiffHeader,
+} from '../src/plugins/services/sys1-decision.js';
 import {
   RepoContextRetrieverService,
   buildFileOutlineSnippet,
@@ -1162,5 +1166,24 @@ diff --git a/tests/test_auth.py b/tests/test_auth.py
     expect(out.rejectedFindings.length).toBe(10);
     expect(out.decisions.length).toBe(12);
     await ctx.stop();
+  });
+
+  it('formats Stage-1 CodeReviewer aligned language and header-stripped hunk accurately', () => {
+    const rawDiff = [
+      'diff --git a/services/auth/handler.go b/services/auth/handler.go',
+      'index 1111111..2222222 100644',
+      '--- a/services/auth/handler.go',
+      '+++ b/services/auth/handler.go',
+      '@@ -10,4 +10,5 @@ func Login() {',
+      '   user := loadUser()',
+      '+  if user.Token == "" { return nil }',
+      ' }',
+    ].join('\n');
+    expect(inferStage1Lang('services/auth/handler.go', rawDiff)).toBe('go');
+    expect(inferStage1Lang('app/models/topic.rb', '')).toBe('rb');
+    const stripped = stripGitDiffHeader(rawDiff, 1200);
+    expect(stripped.startsWith('@@ -10,4 +10,5 @@')).toBe(true);
+    expect(stripped).not.toContain('diff --git');
+    expect(stripped).toContain('+  if user.Token == "" { return nil }');
   });
 });

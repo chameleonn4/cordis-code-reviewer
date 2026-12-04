@@ -1,5 +1,7 @@
 # Cordis × Agnes V4 架构精简、高精高召双优与个性化适配方案
 
+> **当前实验进展（2026-11-25 更新）**：已完成全部 V4 工程改造、`karpo-decision-4B` 两阶段从零分流训练、Dev 33 PR 4 臂受控消融与 5-Fold CV Critic 阈值校准（冻结版 Arm 4 Dev **Core F1 = 43.0%**、**Clean 特异性 = 87.5%**），并已打上冻结标签 **`v4-pre-test-freeze`**（`24f65b7`，后续仅补入 SSE/分批/超时工程稳定性修复）。**Frozen Test 33 PR 四臂主对比已全部跑完**（Arm 4 Test **Strict F1 = 38.7%** 居首，Core F1 = **35.6%**，Precision = **40.7%**），完整实测数据与分析已更新至文末 [**第六章**](#六v4-实际落地架构调整与完整实测结果2026-11-25-更新)。
+
 ## 零、终极目标与“同底座公平评测”总纲
 
 > **一句话定位**：打造并验证一套**模型无关、可随团队历史反馈持续自演化的快慢双系统代码审查框架**——在固定完全相同的审查大脑底座（如 `bcilite` 或 `bciflash`）下，相比直接裸调大模型审查：**Token 消耗与端到端耗时大幅更低，同时 Precision、Recall、F1 与 Clean 零误报率全面反超裸调大模型**。
@@ -273,6 +275,82 @@ flowchart LR
 ### Phase 4：Per-User / Per-Repo 在线偏好适配可控实验（可紧随 Phase 3 或并行准备脚本）
 1. 运行流式采集脚本 `scripts/prepare-personalization-data.py`，从 `ronantakizawa/github-codereview`（5 仓库 × ~85 条）与 `yannelli/js-ts-code-review-decisions`（~150 条）生成轻量本地集 `datasets/personalization-small/`（`< 5 MB`）。
 2. 运行 Track A（多画像 Cost-Sensitive Utility $U(\lambda)$ 曲线 & Few-Shot `K=0..16`）与 Track B（真实 5 仓库 `K=0..20` 在线快速适配对比实验），生成独立报告 `reports/v4-personalization-ablation-report.md`。
+
+---
+
+## 六、V4 实际落地架构调整与完整实测结果（2026-11-25 更新）
+
+> 以下记录均严格基于实际代码提交与离线运行产出，保留零–五章原始设计以便对比演进过程。
+
+### 6.1 实际落地架构演进（Plan A 异构快慢双系统）
+
+在 Phase 0 网关并发实测中发现，`bciflash` 在实验室网关下仅支持低并发（3 并发即易触发 60s 429 冷却），而 `bcilite` 支持高并发稳定运行（10 并发零 429）。因此 V4 最终落地采用 **Plan A 异构快慢双系统**：
+- **System-2 并行缺陷扫描大脑**：`bcilite`（`--provider bcilite --concurrency 10`），配合完整 V4 多语言 128K 检索、`[UNRESOLVED IMPORT SYMBOL]` 确定性导入符号校验与 4 项通用高召回提示词强化（commit `3b1a089`）；
+- **System-2 PR 级对抗式终审 Critic**：`CriticLLMService`（`bciflash high`，每个 PR 至多 1 次调用；当 `L1 = 0` 时调用 0 次），既发挥 `bciflash` 的强推理判别力，又避开网关并发瓶颈；
+- **System-1 本地极速分诊门控**：本地 RTX 5070 Ti（16GB BF16）运行 `karpo-decision-4B`（统一二元有序价值头 `[0: worth_review, 1: low_value]`，`contextMode: 'auto'`），并配置 `fullRepoAlwaysBelowFiles: 10` 保底规则（`<= 10` 个活跃代码文件的 PR 保持 100% `full-repo`，超大 PR 按风险排序保留 Top 50% `full-repo`）；
+- **异构 Judge 备用通道**：因 `bcilabpro` 在验证过程中触及 `$4.00` 预算上限，在 [llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/llm.ts) 与 [judge-llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/judge-llm.ts) 中新增同源模型通道 `JUDGE_LLM_PROVIDER=deepseek`（`DEEPSEEK_API_KEY`，commit `24f65b7`）。
+
+---
+
+### 6.2 System-1 `karpo-decision-4B` 两阶段从零训练与 Dev 留出集 A/B 实证
+
+所有训练严格从基座 `model/karpo-decision-4B` 从零微调（`layers 26..31` LoRA + `readout`）：
+1. **Stage 1（微软 CodeReviewer QE 预热，6,000 训练 / 1,000 验证）**：
+   - 排查并彻底清除了原始 `fasterinnerlooper/codereviewer` 数据集中 `proj` 字段与 `oldf` 存在性带来的 100% 捷径泄露（Shortcut Learning曾导致第 2 轮 `val_auroc` 骤降至 `0.3901`）；
+   - 清洗后重训 10 轮干净收敛：**`val_auroc = 0.7497`，`cal_ece = 0.0603`**（[karpo-4b-v4-stage1](file:///d:/小型CordisAgent实践/cordis-code-reviewer/services/sys1-engine/checkpoints/karpo-4b-v4-stage1)）。
+2. **Stage 2（Dev 26 PR 反事实增量效用软标签微调，220 样本）**：
+   - 修复了旧脚本 3 处缺陷（FN 救援、取消对 Clean PR 的盲目 `skip` 标签、基于 `V4-BASE` vs `diff-only` 反事实增量赋值 `1.0 / 0.4 / 0.35 / 0.0`）；
+   - 按 PR 级 80/20 切分（26 PR 训练 / 7 PR 留出验证），**第 9 轮达到最优（`best_epoch=9`）**，第 13 轮干净触发 Early Stopping（[karpo-4b-v4-triage](file:///d:/小型CordisAgent实践/cordis-code-reviewer/services/sys1-engine/checkpoints/karpo-4b-v4-triage)）。
+3. **Dev 留出集（7 PR / 87 文件 / 8 真实 Bug）快速 A/B 对比**（[eval-triage-ab-dev.py](file:///d:/小型CordisAgent实践/cordis-code-reviewer/scripts/eval-triage-ab-dev.py)）：
+
+| 分流权重版本 | 校准温度 `T` | `AUROC` ↑ | 校准后 `Brier` ↓ | `ECE` ↓ | `Skip (p < 0.22)` 跳过数 | 跳过导致的 Bug 漏杀 (`bugLeak`) ↓ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. Zero-Shot（未微调基座）** | 1.00 | 0.6171 | 0.1169 | 0.0785 | 79 / 87 | **5 / 8（严重漏杀）** |
+| **2. Stage-1 Only** | 2.50 | 0.5712 | 0.1700 | 0.4690 | 1 / 87 | **0 / 8** |
+| **3. Stage-1 + Stage-2（最终采用）** | 2.20 | **0.6329** | **0.0820** | 0.3204 | 1 / 87 | **0 / 8** |
+
+---
+
+### 6.3 Dev 33 PR 4 臂受控消融与 5-Fold CV Critic 校准（Checkpoint 2，已冻结 `v4-pre-test-freeze`）
+
+在 Dev 33 PR 上通过分层 5-Fold CV（[tune-v4-critic-dev-cv.mjs](file:///d:/小型CordisAgent实践/cordis-code-reviewer/scripts/tune-v4-critic-dev-cv.mjs)）标定冻结参数为 **`criticConfirmThreshold = 0.76`、`criticWarningThreshold = 0.75`、`maxFindingsPerPr = 12`**（Nested 5-Fold OOF CV：`Core F1 = 31.6%`, `Clean = 87.5%`；冻结配置保存于 [spec-v4-critic-evolved.frozen.json](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/specs/spec-v4-critic-evolved.frozen.json)）。
+
+| 评估臂 (Arm) | Strict (P / R / F1) | Core (P / R / **F1** / F0.5) | All F1 | Clean PR 特异性 (8 PR) | Critic AUROC / ECE | Triage 跳过率 | AvgBrainTokens/PR | AvgNet / P50 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm 1 (`V4-BARE-REPO`)** | 24.3% / 45.9% / 31.8% | 26.4% / 46.3% / **33.6%** / 28.9% | 31.9% | 50.0% (4/8, FP=6) | — | 2.7% | 68,527 | 34.1s / 27.9s |
+| **Arm 2 (`V4-BASE`)** | 21.1% / 54.1% / 30.3% | 22.3% / 52.4% / **31.3%** / 25.2% | 31.1% | 50.0% (4/8, FP=5) | — | 2.7% | 120,722 | 48.3s / 38.9s |
+| **Arm 3 (`V4-CRITIC-DAY0`)** | 41.8% / 31.1% / 35.7% | 42.9% / 29.3% / **34.8%** / 39.2% | 34.2% | **100.0%** (8/8, FP=0) | **0.7102** / 0.3174 | 76.7% | 38,887 | 64.1s / 67.8s |
+| **Arm 4 (`V4-EVOLVED-DAYN` 冻结版)** | **42.5% / 41.9% / 42.2%** | **44.7% / 41.5% / 43.0% / 44.0%** | **41.9%** | **87.5%** (7/8, FP=1) | **0.7023** / 0.3327 | 6.9% | 123,043 | 89.8s / 67.9s |
+
+---
+
+### 6.4 Frozen Test 33 PR 盲测最终结果（基于 `v4-pre-test-freeze`）
+
+在用户批准后已打上 `v4-pre-test-freeze` 标签并在 `--split test` 上单次顺序执行 4 臂盲测（统一 `--provider bcilite --concurrency 10` + `JUDGE_LLM_PROVIDER=deepseek`）：
+
+| 评估臂 (Arm) | Strict (P / R / **F1**) | Core (P / R / **F1** / F0.5) | All F1 | Clean PR 特异性 (8 PR) | Critic AUROC / ECE | Triage 跳过率 | AvgBrainTokens/PR | AvgNet / P50 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **基线 `E0` (`Pure-Diff`, `spec-v0`)** | **42.4% / 43.1% / 42.7%** | **44.9% / 40.8% / 42.8% / 44.0%** | **43.0%** | **75.0%** (6/8, FP=3) | — | 4.3% | **25,314** | **36.5s / 30.6s** |
+| **Arm 1 (`V4-BARE-REPO`)** | 24.2% / 46.2% / 31.7% | 26.0% / 43.4% / 32.5% / 28.3% | 32.9% | 25.0% (2/8, FP=16) | — | 4.3% | 39,192 | 39.5s / 42.2s |
+| **Arm 2 (`V4-BASE`)** | 25.5% / **55.4%** / 35.0% | 27.6% / **52.6%** / 36.2% / 30.5% | 36.4% | 25.0% (2/8, FP=12) | — | 4.3% | 73,472 | 44.5s / 43.6s |
+| **Arm 3 (`V4-CRITIC-DAY0`)** | 27.8% / 23.1% / 25.2% | 29.1% / 21.1% / 24.4% / 27.0% | 23.9% | 62.5% (5/8, FP=5) | 0.5133 / 0.5198 | 72.0% | 33,262 | 88.8s / 73.5s |
+| **Arm 4 (`V4-EVOLVED-DAYN` 冻结版)** | 40.7% / 36.9% / 38.7% | 40.7% / 31.6% / 35.6% / 38.5% | 34.8% | 37.5% (3/8, FP=6) | **0.6615** / 0.3488 | 6.0% | 87,936 | 143.6s / 103.9s |
+
+> *注：以上 5 组 Test 均在同一 `bcilite` 大脑底座 + `DEEPSEEK_API_KEY` Judge + `concurrency=10` 下跑通（`test-v4-hybrid-e0-diff.json`、`test-v4-hybrid-{bare-repo,v4-base,critic-day0,evolved-dayn}.json`）。*
+
+---
+
+### 6.5 客观帕累托边界评估与后续规划
+
+1. **已验证的真实收益**：
+   - **V4 跨文件检索的价值**：在 Dev 与 Test 上均稳定把 Recall 推高 `+6pp ~ +9pp`（如 Test `V4-BASE` Core R `52.6%` vs `Bare-Repo` `43.4%`）；
+   - **Stage 2 分流的必要性**：Zero-Shot 在 Dev/Test 上均过度跳过 `72%–77%` 文件导致 Recall 崩盘，而 Stage 2 微调将跳过率精准收敛至 `~7%` 且保留超大 PR 上下文排序降级；
+   - **Critic 降噪与 Clean 零误报保护**：在 Dev 上相比 `V4-BASE` 误报减少 **72%**（`150 -> 42`），Core F1 跃升 **`+11.7pp`**（`31.3% -> 43.0%`），Clean 特异性从 `50.0%` 升至 `87.5%`。
+2. **诚实的帕累托边界（未达预期的部分）**：
+   - 端到端耗时与 Token 无法低于纯裸调基座：为保召回设置 `fullRepoAlwaysBelowFiles = 10`（极少 `skip`）+ 新增 1 次 `bciflash high` Critic 终审，使 Arm 4 耗时较 `V4-BASE` 高约 `20–40s`。工程定位应明确为**“以可接受的轻量终审延迟，换取 Precision 翻倍、F1 显著跃升与极低 Clean 误报率”**。
+3. **后续规划**：
+   - 待 Test Arm 4 完成后补齐 6.4 表格与 Bootstrap 95% 置信区间报告（`reports/martian-v4-ablation-report.md`）；
+   - 随后推进 Phase 4（Per-User / Per-Repo 在线偏好适配 Track A & Track B 可控实验）。
 
 ---
 

@@ -55,6 +55,8 @@ export interface Sys1DecisionConfig {
   useLoraForAuxRoutes?: boolean;
   /** Use V4 unified binary ordered value triage (worth_review vs low_value) with dual thresholds */
   binaryValueTriage?: boolean;
+  /** Align prompt & prefix 1:1 with Microsoft CodeReviewer QE Stage-1 training distribution */
+  stage1AlignedPrompt?: boolean;
   /** Worth-review threshold >= this routes to full-repo in binary value triage mode (default 0.45) */
   triageFullRepoThreshold?: number;
   /** Request timeout in ms */
@@ -115,6 +117,41 @@ const ALWAYS_SKIP_PATTERNS = [
   /\.(png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|pdf|zip|lock|min\.js|min\.css|map)$/i,
   /(^|\/)(__snapshots__|snapshots|locales|i18n|translations)\//i,
 ];
+
+export function inferStage1Lang(filePath: string, diffText?: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.py') || lower.endsWith('.pyi')) return 'py';
+  if (lower.endsWith('.java') || lower.endsWith('.kt')) return 'java';
+  if (lower.endsWith('.go')) return 'go';
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.mts') || lower.endsWith('.cts')) return 'ts';
+  if (lower.endsWith('.js') || lower.endsWith('.jsx') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) return 'js';
+  if (lower.endsWith('.rb') || lower.endsWith('.rake') || lower.endsWith('.erb')) return 'rb';
+  const sample = diffText ?? '';
+  if (sample.includes('func ') && (sample.includes(':=') || sample.includes('package '))) return 'go';
+  if ((sample.includes('public class ') || sample.includes('@Override')) && sample.includes(';')) return 'java';
+  if (sample.includes('def ') && sample.includes('\nend')) return 'rb';
+  if (sample.includes('def ') || sample.includes('self.')) return 'py';
+  return 'js';
+}
+
+export function stripGitDiffHeader(rawDiff?: string, maxChars = 1200): string {
+  if (!rawDiff) return '';
+  const lines = rawDiff.split('\n');
+  const hunkIdx = lines.findIndex((ln) => ln.startsWith('@@ '));
+  const bodyLines =
+    hunkIdx >= 0
+      ? lines.slice(hunkIdx)
+      : lines.filter(
+          (ln) =>
+            !ln.startsWith('diff --git ') &&
+            !ln.startsWith('index ') &&
+            !ln.startsWith('--- ') &&
+            !ln.startsWith('+++ ') &&
+            !ln.startsWith('new file mode ') &&
+            !ln.startsWith('deleted file mode '),
+        );
+  return bodyLines.join('\n').trim().slice(0, maxChars);
+}
 
 declare module 'cordis' {
   interface Context {
@@ -253,7 +290,67 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
     }
 
     const useBinaryValue = overrides.binaryValueTriage ?? this.config.binaryValueTriage ?? false;
+    const useStage1Aligned = overrides.stage1AlignedPrompt ?? this.config.stage1AlignedPrompt ?? false;
     const fullRepoThresh = overrides.triageFullRepoThreshold ?? this.config.triageFullRepoThreshold ?? 0.45;
+
+    if (useBinaryValue && useStage1Aligned) {
+      let lastTttMetrics: Sys1TTTMetrics | undefined;
+      for (let i = 0; i < candidates.length; i++) {
+        const f = candidates[i];
+        const lang = inferStage1Lang(f.path, f.diff);
+        const patchExcerpt = stripGitDiffHeader(f.diff, 1200);
+        const prefix = `Language: ${lang}\nChanged hunk (+${f.additions}/-${f.deletions})`;
+        const prompt =
+          `Assess the incremental code review value of inspecting this ${lang} diff (+${f.additions}/-${f.deletions}).\n` +
+          `Diff:\n${patchExcerpt}\n` +
+          `Does this change likely contain a real defect or risky logic worth deep full-repo inspection?`;
+        const response = await this.callEngine({
+          prefix,
+          questions: [
+            {
+              id: 'triage:0',
+              prompt,
+              options: [
+                {
+                  label: 'worth_review',
+                  description:
+                    'High incremental review value: likely contains a real functional, security, concurrency, data, or API defect worth deep full-repo inspection',
+                },
+                {
+                  label: 'low_value',
+                  description:
+                    'Low incremental review value: clean, routine, cosmetic, or unlikely to yield a real defect worth deep inspection',
+                },
+              ],
+            },
+          ],
+          debias: opts.debias,
+          use_lora: opts.useLora,
+          ttt: this.buildTttConfig(false),
+          ttt_tasks: [],
+          max_prefix_tokens: 384,
+        });
+        lastTttMetrics = response.ttt_metrics;
+        const dec = response.decisions[0];
+        const pSkip = dec?.probabilities['low_value'] ?? (1 - (dec?.probabilities['worth_review'] ?? 0.5));
+        const pHigh = dec?.probabilities['worth_review'] ?? 0.5;
+        const pReview = 1 - pSkip;
+        const skipped = pSkip > opts.triageSkipThreshold;
+        const riskTier: 'skip' | 'low' | 'high' = skipped ? 'skip' : pHigh >= fullRepoThresh ? 'high' : 'low';
+        decisions.push({
+          filePath: f.path,
+          riskTier,
+          reviewProbability: pReview,
+          highRiskProbability: pHigh,
+          contextPolicy: riskTier === 'high' ? 'file' : 'diff-only',
+          entropy: dec?.entropy ?? 0,
+          skipped,
+          rawProbabilities: dec?.raw_probabilities_unpermuted ?? undefined,
+        });
+      }
+      return { decisions, tttMetrics: lastTttMetrics };
+    }
+
     const prefix = buildPrSys1Prefix(prTitle, diff);
     const questions: EngineQuestion[] = [];
     for (let i = 0; i < candidates.length; i++) {
