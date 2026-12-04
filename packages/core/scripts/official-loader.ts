@@ -55,7 +55,7 @@ export function createRuntimeLoaderConfig(
     directory,
     `${prefix}${process.pid}.${randomUUID()}${suffix}`
   );
-  const overrideProvider = process.env.AACR_LLM_PROVIDER?.trim();
+  const overrideProvider = process.env.CORDIS_LLM_PROVIDER?.trim();
   if (disabledPluginIds.length === 0 && !overrideProvider) {
     copyFileSync(sourcePath, path, fsConstants.COPYFILE_EXCL);
   } else {

@@ -19,7 +19,7 @@ export enum IssueType {
   BEST_PRACTICE = 'best_practice',
 }
 
-/** AACR-Bench 使用的四类问题分类。 */
+/** 代码审查使用的四类缺陷分类。 */
 export enum FindingCategory {
   CODE_DEFECT = 'Code Defect',
   SECURITY_VULNERABILITY = 'Security Vulnerability',

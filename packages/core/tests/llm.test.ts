@@ -649,9 +649,9 @@ describe('LLMService', () => {
 
     await ctx.stop();
 
-    // Primary BCILAB_FLASH_KEY overrides fallback and AACR_LLM_REASONING_EFFORT overrides effort
+    // Primary BCILAB_FLASH_KEY overrides fallback and CORDIS_LLM_REASONING_EFFORT overrides effort
     vi.stubEnv('BCILAB_FLASH_KEY', 'primary-flash-key');
-    vi.stubEnv('AACR_LLM_REASONING_EFFORT', 'low');
+    vi.stubEnv('CORDIS_LLM_REASONING_EFFORT', 'low');
     ctx = new Context();
     ctx.plugin(LLMService, { provider: 'bciflash' });
     await ctx.start();
@@ -664,8 +664,8 @@ describe('LLMService', () => {
 
     await ctx.stop();
 
-    // AACR_LLM_REASONING_EFFORT=none disables reasoning_effort
-    vi.stubEnv('AACR_LLM_REASONING_EFFORT', 'none');
+    // CORDIS_LLM_REASONING_EFFORT=none disables reasoning_effort
+    vi.stubEnv('CORDIS_LLM_REASONING_EFFORT', 'none');
     ctx = new Context();
     ctx.plugin(LLMService, { provider: 'bciflash' });
     await ctx.start();
@@ -763,9 +763,9 @@ describe('LLMService', () => {
     expect(res.usage).toEqual({ promptTokens: 100, completionTokens: 20, totalTokens: 120 });
   });
 
-  it('isolates bciflash 600s timeout from AACR_LLM_TIMEOUT_MS=90000', async () => {
+  it('isolates bciflash 600s timeout from CORDIS_LLM_TIMEOUT_MS=90000', async () => {
     vi.stubEnv('BCILAB_FLASH_KEY', 'flash-timeout-key');
-    vi.stubEnv('AACR_LLM_TIMEOUT_MS', '90000');
+    vi.stubEnv('CORDIS_LLM_TIMEOUT_MS', '90000');
     ctx = new Context();
     ctx.plugin(LLMService, { provider: 'bciflash' });
     await ctx.start();

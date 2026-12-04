@@ -49,9 +49,9 @@ flowchart LR
 
 | 阶段 | 核心尝试 | Frozen Test 关键结论 | 留给最终版的经验 / 取舍 |
 | :--- | :--- | :--- | :--- |
-| **V2 双系统基线** | 引入 `karpo-decision-4B` 三级路由 + 6 层 LoRA 校准 + 在线 RMSNorm TTT + RSI 演化（[报告](reports/martian-v2-ablation-report.md)） | 原生决策模型在概率校准（ECE `0.17` vs `Qwen3-4B` `0.36`）和排序（AUROC `0.69` vs `0.60`）上显著优于同尺寸生成模型；相比全仓库纯大脑节省约 `48%` Token | 验证了 `karpo-4B` 作为本地小脑的可行性；但也暴露出纯全仓库上下文 Token 翻倍、在线 TTT 带来约 `22s/PR` 延迟 |
-| **V3 高召回与温度校准** | 放开大脑提示词上限（High-Recall）+ PR 跨文件变更全景图 + 两阶段检索 + 温度缩放（[报告](reports/martian-v3-ablation-report.md)） | Core Recall 从 `30.3%` 推高至 `52.6%`；**无 TTT 的 `V3-FAST` 在 F1（`36.5%`）、Brier（`0.219`）和耗时（`41.0s`）上全面反超带 TTT 的 `V3-COEVOLVED`** | 实证**砍掉在线 RMSNorm TTT**；同时发现全覆盖高召回提示词会导致误报暴涨 |
-| **V4 对抗式 Critic 与两阶段微调** | 新增 `bciflash` PR 级对抗终审 Critic + 128K 多语言检索 + 微软 `CodeReviewer QE` 跨数据集微调（[记录](docs/v4-optimization-and-personalization-plan.md)） | Critic 在 Dev 上将 F1 推至 `43.0%`，但迁移到 Test 时 AUROC 下滑、误杀 `16` 个真缺陷且耗时飙至 `143.6s`；同时发现微软微调权重在同域 AUROC 升至 `0.750`，但在 Martian Dev 真实缺陷分诊上反跌至 `0.599`（因原数据将大量风格评论标为正样本） | 实证**砍掉后置重型 Critic 与同集调参阈值**；放弃有标签偏移的外部微调，改用零样本原生 Karpo（Martian Dev 真实缺陷 `AUROC = 0.7555`）+ 稳健阈值平移（`0.64`） |
+| **V2 双系统基线** | 引入 `karpo-decision-4B` 三级路由 + 6 层 LoRA 校准 + 在线 RMSNorm TTT + RSI 演化（[详见历史消融](reports/ablation-history.md#一v2-消融验证-karpo-decision-4b-原生决策模型-vs-qwen3-4b)） | 原生决策模型在概率校准（ECE `0.17` vs `Qwen3-4B` `0.36`）和排序（AUROC `0.69` vs `0.60`）上显著优于同尺寸生成模型；相比全仓库纯大脑节省约 `48%` Token | 验证了 `karpo-4B` 作为本地小脑的可行性；但也暴露出纯全仓库上下文 Token 翻倍、在线 TTT 带来约 `22s/PR` 延迟 |
+| **V3 高召回与温度校准** | 放开大脑提示词上限（High-Recall）+ PR 跨文件变更全景图 + 两阶段检索 + 温度缩放（[详见历史消融](reports/ablation-history.md#二v3-消融高召回猎手提示词与无-ttt-验证)） | Core Recall 从 `30.3%` 推高至 `52.6%`；**无 TTT 的 `V3-FAST` 在 F1（`36.5%`）、Brier（`0.219`）和耗时（`41.0s`）上全面反超带 TTT 的 `V3-COEVOLVED`** | 实证**砍掉在线 RMSNorm TTT**；同时发现全覆盖高召回提示词会导致误报暴涨 |
+| **V4 对抗式 Critic 与两阶段微调** | 新增 `bciflash` PR 级对抗终审 Critic + 128K 多语言检索 + 微软 `CodeReviewer QE` 跨数据集微调（[详见历史消融](reports/ablation-history.md#三v4-探索pr-级对抗式-critic-与微软跨数据集两阶段微调)） | Critic 在 Dev 上将 F1 推至 `43.0%`，但迁移到 Test 时 AUROC 下滑、误杀 `16` 个真缺陷且耗时飙至 `143.6s`；同时发现微软微调权重在同域 AUROC 升至 `0.750`，但在 Martian Dev 真实缺陷分诊上反跌至 `0.599`（因原数据将大量风格评论标为正样本） | 实证**砍掉后置重型 Critic 与同集调参阈值**；放弃有标签偏移的外部微调，改用零样本原生 Karpo（Martian Dev 真实缺陷 `AUROC = 0.7555`）+ 稳健阈值平移（`0.64`） |
 | **最终版 `v1.0.0`（W11 C1）** | 回归极简：**零样本 Karpo 前置分诊（`tau=0.64`）+ `E0` 克制大脑 + 纯反幻觉 L1**（[报告](docs/W11-C1-组会验收证明与实验报告.md)） | 在 `DeepSeek V4.1 Flash 1017`（`medium` 推理强度）裁判拉丁方交错盲测下取得全场最高 **Strict F1 `45.5%`（`+11.0pp` 统计显著）**、**Core F1 `42.0%`**，误报直降 `26%`，额外跳过 9 个非核心文件 **0 漏杀** | 确定最终交付架构：零训练过拟合风险、低延迟、高信噪比 |
 
 ### 2. 最终定型版本（`v1.0.0`）Frozen Test 对照结果
@@ -142,9 +142,8 @@ cordis-code-reviewer/
 ├── services/sys1-engine/                         # Python FastAPI 本地决策引擎（karpo-4B）
 ├── scripts/summarize-w11-c1.mjs                  # 配对 Bootstrap 统计与案例提取脚本
 ├── reports/
-│   ├── martian-v2-ablation-report.md             # V2 六组消融实验报告
-│   └── martian-v3-ablation-report.md             # V3 高召回与温度校准消融报告
+│   └── ablation-history.md                       # V2 / V3 / V4 历史消融实验总览
 └── docs/
-    ├── W11-C1-组会验收证明与实验报告.md           # 最终定型版本完整实验与答辩验收文档
-    └── v4-optimization-and-personalization-plan.md # V4 探索与反事实分析记录
+    ├── architecture.md                           # Cordis 插件架构与双系统核心设计说明
+    └── W11-C1-组会验收证明与实验报告.md           # 最终定型版本完整实验与验收报告
 ```

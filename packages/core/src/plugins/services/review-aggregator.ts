@@ -32,7 +32,7 @@ const severityRank: Record<ReviewFinding['severity'], number> = {
   info: 3,
 };
 
-/** 把历史 Agent 的 type/agentId 映射到 AACR-Bench 四类。 */
+/** 把历史 Agent 的 type/agentId 映射到统一四类缺陷分类。 */
 export function normalizeFindingCategory(finding: ReviewFinding): FindingCategory {
   if (finding.category) return finding.category;
   if (finding.type === 'security' || finding.agentId.toLowerCase().includes('security')) {

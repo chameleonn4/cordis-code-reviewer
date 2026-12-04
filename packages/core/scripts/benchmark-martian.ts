@@ -36,13 +36,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 loadDotenv({ path: path.join(ROOT, '.env') });
 
 // Fair benchmark latency protocol (fixed concurrency, no AIMD slow-crawl, retry gateway 5xx)
-if (process.env.AACR_LLM_DISABLE_AIMD === undefined) process.env.AACR_LLM_DISABLE_AIMD = '1';
-if (process.env.AACR_LLM_RETRY_5XX === undefined) process.env.AACR_LLM_RETRY_5XX = '1';
+if (process.env.CORDIS_LLM_DISABLE_AIMD === undefined) process.env.CORDIS_LLM_DISABLE_AIMD = '1';
+if (process.env.CORDIS_LLM_RETRY_5XX === undefined) process.env.CORDIS_LLM_RETRY_5XX = '1';
 
 function applyBenchmarkTimeoutProtocol(): void {
-  const provider = process.env.AACR_LLM_PROVIDER?.trim();
-  if (provider !== 'bciflash' && process.env.AACR_LLM_TIMEOUT_MS === undefined) {
-    process.env.AACR_LLM_TIMEOUT_MS = '90000';
+  const provider = process.env.CORDIS_LLM_PROVIDER?.trim();
+  if (provider !== 'bciflash' && process.env.CORDIS_LLM_TIMEOUT_MS === undefined) {
+    process.env.CORDIS_LLM_TIMEOUT_MS = '90000';
   }
 }
 
@@ -930,11 +930,11 @@ if (isCli) {
     if (!['bcilite', 'bciflash', 'bcilabpro', 'aixj'].includes(providerArg)) {
       throw new Error(`Unknown --provider ${providerArg}. Valid: bcilite, bciflash, bcilabpro, aixj`);
     }
-    process.env.AACR_LLM_PROVIDER = providerArg;
+    process.env.CORDIS_LLM_PROVIDER = providerArg;
   }
   const reasoningEffortArg = parseArg('--reasoning-effort')?.trim();
   if (reasoningEffortArg !== undefined) {
-    process.env.AACR_LLM_REASONING_EFFORT = reasoningEffortArg;
+    process.env.CORDIS_LLM_REASONING_EFFORT = reasoningEffortArg;
   }
   applyBenchmarkTimeoutProtocol();
 
