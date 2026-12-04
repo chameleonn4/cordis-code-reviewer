@@ -4,6 +4,23 @@ import type { AgentContext } from '../../types/agent.js';
 import { FindingCategory, type ReviewFinding } from '../../types/index.js';
 import type { RejectionReason, VerificationResult, VerificationStage } from '../../types/workflow.js';
 
+export interface VerifyFindingOptions {
+  /** Max line distance between finding range [start, end] and nearest changed/deleted line (0 = strict start-line match). */
+  scopeLineTolerance?: number;
+  /** Max line distance around [start, end] when matching verbatim code evidence inside the target snippet (0 = exact range). */
+  evidenceLineTolerance?: number;
+}
+
+/**
+ * Dual-System V3 moderate verification options:
+ * Preserves strict anti-hallucination (verbatim code in target file required),
+ * while allowing ±3 line tolerance for cross-line defects & deleted-guard anchors.
+ */
+export const RELAXED_VERIFY_OPTIONS: VerifyFindingOptions = {
+  scopeLineTolerance: 3,
+  evidenceLineTolerance: 3,
+};
+
 function lineRange(finding: ReviewFinding): [number, number] {
   const start = finding.startLine ?? finding.line ?? 0;
   return [start, finding.endLine ?? finding.line ?? start];
@@ -33,28 +50,55 @@ function structure(finding: ReviewFinding): RejectionReason | undefined {
   return invalidConfidence(finding);
 }
 
-function evidence(context: AgentContext, finding: ReviewFinding): RejectionReason | undefined {
+function evidence(
+  context: AgentContext,
+  finding: ReviewFinding,
+  options?: VerifyFindingOptions,
+): RejectionReason | undefined {
   if (finding.file !== context.filePath && finding.file !== context.relativePath) return 'file-mismatch';
   const [start, end] = lineRange(finding);
   const containsRange = targetSnippets(context).some((item) =>
     item.source.startLine <= start && end <= item.source.endLine);
   if (!containsRange) return 'line-outside-context';
   if (typeof finding.code !== 'string') return 'evidence-not-found';
-  return hasTargetEvidence(context, finding.code, start, end) ? undefined : 'evidence-not-found';
+  return hasTargetEvidence(context, finding.code, start, end, options?.evidenceLineTolerance ?? 0)
+    ? undefined
+    : 'evidence-not-found';
 }
 
-function scope(context: AgentContext, finding: ReviewFinding): RejectionReason | undefined {
-  if (!context.changedLines?.length) return undefined;
-  return context.changedLines.includes(lineRange(finding)[0]) ? undefined : 'line-not-changed';
+function scope(
+  context: AgentContext,
+  finding: ReviewFinding,
+  options?: VerifyFindingOptions,
+): RejectionReason | undefined {
+  const changed = context.changedLines ?? [];
+  const deletionAnchors = context.deletionAnchorLines ?? [];
+  if (changed.length === 0 && deletionAnchors.length === 0) return undefined;
+
+  const [start, end] = lineRange(finding);
+  const tol = Math.max(0, Math.floor(options?.scopeLineTolerance ?? 0));
+  if (tol === 0) {
+    return changed.includes(start) || deletionAnchors.includes(start)
+      ? undefined
+      : 'line-not-changed';
+  }
+  const inWindow = (anchor: number) => anchor >= start - tol && anchor <= end + tol;
+  return changed.some(inWindow) || deletionAnchors.some(inWindow)
+    ? undefined
+    : 'line-not-changed';
 }
 
 /** Deterministic gates shared by direct Agent calls, workflow and baselines. */
-export function verifyFinding(context: AgentContext, finding: ReviewFinding): VerificationResult {
+export function verifyFinding(
+  context: AgentContext,
+  finding: ReviewFinding,
+  options?: VerifyFindingOptions,
+): VerificationResult {
   const checks: VerificationStage[] = [];
   const gates: Array<[VerificationStage, () => RejectionReason | undefined]> = [
     ['structure', () => structure(finding)],
-    ['evidence', () => evidence(context, finding)],
-    ['scope', () => scope(context, finding)],
+    ['evidence', () => evidence(context, finding, options)],
+    ['scope', () => scope(context, finding, options)],
   ];
   for (const [stage, gate] of gates) {
     const reason = gate();
@@ -71,8 +115,8 @@ declare module 'cordis' {
 export class EvidenceVerifierService extends Service {
   static [Service.provide] = 'evidenceVerifier';
   constructor(ctx: Context) { super(ctx, {}); }
-  verify(context: AgentContext, finding: ReviewFinding): VerificationResult {
-    return verifyFinding(context, finding);
+  verify(context: AgentContext, finding: ReviewFinding, options?: VerifyFindingOptions): VerificationResult {
+    return verifyFinding(context, finding, options);
   }
 }
 

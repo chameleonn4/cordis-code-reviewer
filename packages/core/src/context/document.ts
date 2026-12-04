@@ -78,16 +78,23 @@ export function targetCode(context: AgentContext): string {
     .join('\n');
 }
 
-export function hasTargetEvidence(context: AgentContext, evidence: string, line: number, endLine = line): boolean {
+export function hasTargetEvidence(
+  context: AgentContext,
+  evidence: string,
+  line: number,
+  endLine = line,
+  lineTolerance = 0,
+): boolean {
   const normalized = evidence.replace(/\s+/g, ' ').trim();
   if (normalized.length < 5) return false;
-  return targetSnippets(context).some(
-    (item) =>
-      line >= item.source.startLine &&
-      endLine <= item.source.endLine &&
-      item.content.split('\n').slice(line - item.source.startLine, endLine - item.source.startLine + 1)
-        .join('\n').replace(/\s+/g, ' ').includes(normalized)
-  );
+  const tol = Math.max(0, Math.floor(lineTolerance));
+  return targetSnippets(context).some((item) => {
+    if (line < item.source.startLine || endLine > item.source.endLine) return false;
+    const itemLines = item.content.split('\n');
+    const winStart = Math.max(item.source.startLine, line - tol) - item.source.startLine;
+    const winEnd = Math.min(item.source.endLine, endLine + tol) - item.source.startLine + 1;
+    return itemLines.slice(winStart, winEnd).join('\n').replace(/\s+/g, ' ').includes(normalized);
+  });
 }
 
 /** Explicit source document for direct Agent calls without Git/Harness orchestration. */

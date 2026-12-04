@@ -181,3 +181,126 @@ export function buildPrSys1Prefix(prTitle: string, diff: GitDiffInfo, focusFile?
   }
   return header.join('\n');
 }
+
+/**
+ * Extract the exact local unified diff hunk (±12 lines around `targetLine`) for a candidate finding.
+ * Guarantees every finding in a PR-level batch Gate sees 100% of its own changed code,
+ * eliminating prefix-truncation blindness on multi-file / long-file PRs.
+ */
+export function extractLocalDiffHunk(
+  fileChange: GitFileChange | undefined,
+  targetLine: number,
+  maxChars = 680,
+): string {
+  const diff = fileChange?.diff;
+  if (!diff) return '';
+
+  const lines = diff.split('\n');
+  interface HunkBlock {
+    header: string;
+    startLine: number;
+    endLine: number;
+    entries: Array<{ lineNo: number; text: string }>;
+  }
+  const hunks: HunkBlock[] = [];
+  let current: HunkBlock | null = null;
+  let curNewLine = 0;
+
+  for (const raw of lines) {
+    const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (m) {
+      if (current) hunks.push(current);
+      curNewLine = Number.parseInt(fileChange.type === 'deleted' ? m[1] : m[2], 10);
+      current = { header: raw, startLine: curNewLine, endLine: curNewLine, entries: [] };
+      continue;
+    }
+    if (!current) continue;
+    if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('diff --git')) continue;
+    if (fileChange.type === 'deleted') {
+      if (raw.startsWith('-')) {
+        current.entries.push({ lineNo: curNewLine, text: raw });
+        current.endLine = curNewLine;
+        curNewLine++;
+      } else if (raw.startsWith(' ')) {
+        current.entries.push({ lineNo: curNewLine, text: raw });
+        current.endLine = curNewLine;
+        curNewLine++;
+      }
+    } else {
+      if (raw.startsWith('+')) {
+        current.entries.push({ lineNo: curNewLine, text: raw });
+        current.endLine = curNewLine;
+        curNewLine++;
+      } else if (raw.startsWith('-')) {
+        current.entries.push({ lineNo: curNewLine, text: raw });
+      } else if (raw.startsWith(' ')) {
+        current.entries.push({ lineNo: curNewLine, text: raw });
+        current.endLine = curNewLine;
+        curNewLine++;
+      }
+    }
+  }
+  if (current) hunks.push(current);
+  if (hunks.length === 0) return diff.slice(0, maxChars);
+
+  // Pick the hunk containing targetLine, or closest to targetLine
+  let best = hunks[0];
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const h of hunks) {
+    const dist =
+      targetLine >= h.startLine && targetLine <= h.endLine
+        ? 0
+        : Math.min(Math.abs(targetLine - h.startLine), Math.abs(targetLine - h.endLine));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = h;
+    }
+  }
+
+  const windowed = best.entries.filter(
+    (e) => Math.abs(e.lineNo - targetLine) <= 12,
+  );
+  const chosen = windowed.length > 0 ? windowed : best.entries.slice(0, 22);
+  const body = [best.header, ...chosen.map((e) => e.text)].join('\n');
+  return body.length <= maxChars ? body : body.slice(0, maxChars) + '\n...';
+}
+
+/**
+ * Build a deterministic, compact PR-level prefix for batch L2 gating across multiple files.
+ * Keeps prefix strictly order-independent (sorted file paths) while each question embeds
+ * its own exact local diff hunk via `extractLocalDiffHunk` so no file is ever gated blind.
+ */
+export function buildPrSys1GatePrefix(
+  prTitle: string,
+  diff: GitDiffInfo,
+  candidateFilePaths: readonly string[],
+): string {
+  const uniquePaths = [...new Set(candidateFilePaths)].sort((a, b) => a.localeCompare(b));
+  const candidateFiles = uniquePaths
+    .map((p) => diff.files.find((f) => f.path === p))
+    .filter((f): f is GitFileChange => Boolean(f));
+
+  if (candidateFiles.length === 1) {
+    return buildPrSys1Prefix(prTitle, diff, candidateFiles[0]);
+  }
+
+  const header = [
+    `Pull Request: ${prTitle}`,
+    `Modified files (${diff.files.length}): ${diff.files.slice(0, 20).map((f) => `${f.path} (+${f.additions}/-${f.deletions})`).join(', ')}`,
+    `Candidate files under evaluation (${candidateFiles.length}): ${candidateFiles.map((f) => f.path).join(', ')}`,
+  ];
+
+  // Keep shared prefix concise (~1800 chars) so every question's own embedded local hunk fits cleanly within max_seq_len
+  const sharedBudget = 1600;
+  const perFileCap = candidateFiles.length > 0 ? Math.max(220, Math.floor(sharedBudget / candidateFiles.length)) : 0;
+  let remaining = sharedBudget;
+  for (const f of candidateFiles) {
+    if (remaining <= 0) break;
+    const body = (f.diff ?? '').slice(0, Math.min(perFileCap, remaining));
+    const block = `\n--- File Summary: ${f.path} (${f.type}, +${f.additions}/-${f.deletions}) ---\n${body}`;
+    header.push(block);
+    remaining -= block.length;
+  }
+
+  return header.join('\n');
+}

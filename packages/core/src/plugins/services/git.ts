@@ -12,6 +12,8 @@ export interface GitFileChange {
   additions: number;
   deletions: number;
   changedLines: number[];
+  /** Head-side line numbers immediately anchored to `-` deletions (supports catching deleted-guard defects). */
+  deletionAnchorLines?: number[];
 }
 
 export interface GitDiffInfo {

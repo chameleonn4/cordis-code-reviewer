@@ -2,42 +2,12 @@
   name: ./dist/plugins/services/agent-registry.js
 - id: git
   name: ./dist/plugins/services/git.js
-- id: harnessRegistry
-  name: ./dist/plugins/harness/harness-registry.js
-- id: harnessLifecycle
-  name: ./dist/plugins/harness/harness-lifecycle.js
-- id: contextPolicies
-  name: ./dist/plugins/harness/context-policies.js
-- id: harnessRuntime
-  name: ./dist/plugins/harness/harness-runtime.js
-  config:
-    spec:
-      schemaVersion: 1
-      id: dual-system-default
-      context:
-        id: file
-        version: 1.0.0
-        config:
-          previousVersion: false
-- id: contextProvider
-  name: ./dist/plugins/services/context-provider.js
 - id: reviewAggregator
   name: ./dist/plugins/services/review-aggregator.js
   config:
     minConfidence: 0.0
 - id: evidenceVerifier
   name: ./dist/plugins/services/evidence-verifier.js
-- id: reviewWorkflow
-  name: ./dist/plugins/services/review-workflow.js
-- id: methodMemory
-  name: ./dist/plugins/services/method-memory.js
-  config:
-    maxMethodsPerAgent: 5
-    storageDirectory: .data/memory
-- id: memoryLearning
-  name: ./dist/plugins/services/memory-learning.js
-  config:
-    mode: propose
 - id: llm
   name: ./dist/plugins/services/llm.js
   config:
@@ -66,9 +36,3 @@
   name: ./dist/plugins/services/martian-evaluation.js
 - id: rsiEvolver
   name: ./dist/plugins/services/rsi-evolver.js
-- id: reviewBaseline
-  name: ./dist/plugins/services/review-baseline.js
-- id: agentManager
-  name: ./dist/plugins/services/agent-manager.js
-  config:
-    defaultConcurrency: 8

@@ -12,15 +12,11 @@
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
     "clean": "pnpm -r run clean && node --input-type=module -e \"import('node:fs').then(({ rmSync }) => rmSync('node_modules', { recursive: true, force: true }))\"",
     "check-env": "node scripts/check-env.mjs",
-    "demo": "pnpm --filter @cordis-reviewer/core demo:cordis",
-    "demo:pool": "pnpm --filter @cordis-reviewer/core demo:pool",
     "demo:llm": "pnpm --filter @cordis-reviewer/core demo:llm",
-    "review:local": "pnpm --filter @cordis-reviewer/core review:local",
     "start:cordis": "pnpm --filter @cordis-reviewer/core start:cordis",
     "dataset:prepare": "node scripts/prepare-martian-dataset.mjs",
     "benchmark:martian": "pnpm --filter @cordis-reviewer/core benchmark:martian",
-    "rsi:evolve": "pnpm --filter @cordis-reviewer/core rsi:evolve",
-    "dashboard": "pnpm --filter @cordis-reviewer/core dashboard"
+    "rsi:evolve": "pnpm --filter @cordis-reviewer/core rsi:evolve"
   },
   "keywords": [
     "cordis",

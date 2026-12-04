@@ -5,10 +5,6 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config as loadDotenv } from 'dotenv';
 import { Context } from 'cordis';
-import type { EntryOptions } from '@cordisjs/loader';
-import type { HarnessLifecycleService } from '../src/plugins/harness/harness-lifecycle.js';
-import type { HarnessRuntimeService } from '../src/plugins/harness/harness-runtime.js';
-import type { MethodMemoryService } from '../src/plugins/services/method-memory.js';
 import type { DualSystemOrchestratorService } from '../src/plugins/services/dual-system-orchestrator.js';
 import type { MartianEvaluationService } from '../src/plugins/services/martian-evaluation.js';
 import type { RsiEvolverService } from '../src/plugins/services/rsi-evolver.js';
@@ -131,45 +127,6 @@ export function getLoaderService<T>(ctx: Context, serviceName: string): T {
     throw new Error(`Cordis Loader 未提供服务 ${serviceName}; entries: ${entryIds}`);
   }
   return service as T;
-}
-
-/** Review entry points fail before reading code or sending requests if methodology is absent. */
-export function requireMethodMemory(ctx: Context): MethodMemoryService {
-  try {
-    return getLoaderService<MethodMemoryService>(ctx, 'methodMemory');
-  } catch {
-    throw new Error('Cordis Loader 缺少必需插件 methodMemory（方法论能力）；请启用该插件后开始审查');
-  }
-}
-
-export interface HarnessPluginUpdate {
-  id: string;
-  options: Pick<EntryOptions, 'disabled' | 'config'>;
-}
-
-/** All supported live updates use one root-owned gate, including disable/reload and spec changes. */
-export function updateHarnessPlugins(ctx: Context, updates: readonly HarnessPluginUpdate[]): Promise<void> {
-  const lifecycle = getLoaderService<HarnessLifecycleService>(ctx, 'harnessLifecycle');
-  return lifecycle.change(async () => {
-    const loader = ctx.get('loader');
-    if (!loader) throw new Error('Cordis Loader 未启动');
-    for (const update of updates) {
-      if (update.id === 'harnessRegistry' || update.id === 'harnessLifecycle') {
-        throw new Error('Harness 基础服务不能在线替换，请停止当前运行环境');
-      }
-    }
-    const errors: unknown[] = [];
-    const dispose = ctx.on('internal/error', (error) => { errors.push(error); }, { global: true });
-    try {
-      for (const update of updates) await loader.resolve(update.id).update(update.options);
-      await ctx.lifecycle.flush();
-      if (errors.length) throw new AggregateError(errors, 'Harness 插件变更失败');
-    } finally {
-      dispose();
-    }
-  }, () => {
-    getLoaderService<HarnessRuntimeService>(ctx, 'harnessRuntime').resolve();
-  });
 }
 
 export interface OfficialCordisRuntime {

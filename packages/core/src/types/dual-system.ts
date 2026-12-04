@@ -99,6 +99,8 @@ export interface Sys1TriageDecision {
   filePath: string;
   riskTier: 'skip' | 'low' | 'high';
   reviewProbability: number;
+  /** Calibrated P(high) risk score used for relative top-ratio full-repo routing. */
+  highRiskProbability?: number;
   contextPolicy: 'diff-only' | 'file' | 'related-file';
   entropy: number;
   skipped: boolean;
@@ -111,6 +113,10 @@ export interface Sys1GateDecision {
   line: number;
   realBugProbability: number;
   rawRealBugProbability?: number;
+  /** Initial P(real_bug) before gray-zone 1-hop verification (if re-judged). */
+  initialProbability?: number;
+  /** Whether this finding entered the gray-zone 1-hop tool verification path. */
+  grayZoneVerified?: boolean;
   entropy: number;
   accepted: boolean;
   threshold: number;
@@ -123,6 +129,8 @@ export interface DualSystemSpec {
   rationale: string;
   /** Core system instructions for the ReviewBrain LLM (bcilite) */
   brainSystemPrompt: string;
+  /** Brain generation mode: 'precision' (V2) vs 'high-recall' (V3 no hard cap / no self-censoring) */
+  hunterMode?: 'precision' | 'high-recall';
   /** Negative constraints & repo-level false-positive suppression rules evolved by RSI */
   negativeConstraints: string[];
   /** Focused defect patterns to prioritize */
@@ -131,10 +139,23 @@ export interface DualSystemSpec {
   triageSkipThreshold: number;
   /** Sys1 gate threshold: candidate findings with P(real_bug) >= gateBugThreshold pass */
   gateBugThreshold: number;
+  /** Three-zone L2 gate lower bound (below = reject; [low, high) = gray-zone 1-hop verify) */
+  gateLowThreshold?: number;
+  /** Three-zone L2 gate upper bound (>= high = direct accept) */
+  gateHighThreshold?: number;
+  /** Top fraction of active code files in a PR routed to full-repo context (e.g. 0.5) */
+  fullRepoTopRatio?: number;
+  /** Minimum P(high) to unconditionally route a code file to full-repo */
+  fullRepoMinProb?: number;
   /** Hard cap on findings emitted per PR after ranking by calibrated probability */
   maxFindingsPerPr: number;
-  /** Hard cap on findings emitted per file */
+  /** Hard cap on findings emitted per file (ignored in prompt when hunterMode === 'high-recall') */
   maxFindingsPerFile: number;
+  /** Optional feature flags for V3 Agnes routes */
+  enableFindRelevant?: boolean;
+  enableRecallAudit?: boolean;
+  enableGrayZoneVerify?: boolean;
+  recallAuditThreshold?: number;
 }
 
 export interface ExperimentArmConfig {
@@ -183,6 +204,10 @@ export interface PrMartianEvaluation {
   profileScores: Record<MartianProfile, { tp: number; fp: number; fn: number; matchedExcluded: number }>;
   cleanPassed: boolean;
   brainTokens: number;
+  /** Number of Brain LLM API calls made for this PR (load-invariant workload metric). */
+  brainCalls?: number;
+  /** Local compute time (ms): Triage + Repo/BM25/find_relevant + L2 Gate + Gray-Zone 1-Hop + TTT. */
+  localComputeMs?: number;
   judgeTokens: number;
   /** Net end-to-end review duration excluding external 429 cooldown & transient network backoff waits. */
   durationMs: number;
@@ -193,6 +218,7 @@ export interface PrMartianEvaluation {
   triageSkippedFiles: number;
   totalFiles: number;
   tttMetrics?: Sys1TTTMetrics;
+  triageDecisions?: Sys1TriageDecision[];
   gateDecisions: Sys1GateDecision[];
   errors: string[];
 }
@@ -240,9 +266,15 @@ export interface AggregateMartianReport {
   efficiency: {
     totalBrainTokens: number;
     avgBrainTokensPerPr: number;
+    /** Average Brain LLM API calls per PR (100% invariant to gateway latency & concurrency). */
+    avgBrainCallsPerPr?: number;
+    /** Average local GPU/git compute time per PR (ms), completely decoupled from external API jitter. */
+    avgLocalComputeMsPerPr?: number;
     totalJudgeTokens: number;
-    /** Primary latency metric: average net review duration per PR (excluding 429 & network backoff waits). */
+    /** Primary latency metric: average net review duration per PR (excluding 429, 5xx & 90s timeout waits). */
     avgNetDurationMsPerPr: number;
+    /** Median (P50) net review duration per PR — robust against single-request network outliers. */
+    medianNetDurationMsPerPr?: number;
     /** Raw wall-clock duration per PR (including external waits). */
     avgDurationMsPerPr: number;
     avgExternalWaitMsPerPr: number;

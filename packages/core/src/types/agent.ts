@@ -1,8 +1,5 @@
 import type { ReviewFinding } from './index.js';
-import type { ResolvedHarness } from './harness.js';
-import type { WorkflowResult } from './workflow.js';
 import type { ContextPolicyRef, ContextSnippet, ContextTrace, ReviewRepository } from './context.js';
-import type { Playbook } from '../memory/types.js';
 
 /**
  * Agent配置
@@ -40,6 +37,8 @@ export interface AgentContext {
   changeType?: 'added' | 'modified' | 'deleted';
   /** 新增/修改行号（以新文件行号计） */
   changedLines?: number[];
+  /** 删除行在 head 侧对应的锚点行号（用于捕获删除校验导致的缺失防护缺陷） */
+  deletionAnchorLines?: number[];
   /** 新增行数 */
   additions?: number;
   /** 删除行数 */
@@ -47,8 +46,6 @@ export interface AgentContext {
   repository?: ReviewRepository;
   /** 由调用方、Loader 或扩展插件提供的附加上下文。 */
   metadata?: AgentContextMetadata;
-  /** Immutable memory snapshot bound once for a PR review. */
-  memorySnapshot?: Playbook;
 }
 
 /** Extensible metadata attached by callers and plugins. */
@@ -129,49 +126,4 @@ export interface AgentMetadata {
   foundIssues: number;
   /** 总耗时(ms) */
   totalDuration: number;
-}
-
-/** 一次本地 base/head 对比产生的 PR 文件审查结果 */
-export interface PullRequestReviewResult {
-  id: string;
-  repositoryPath: string;
-  baseCommit: string;
-  headCommit?: string;
-  files: PullRequestFileReview[];
-  findings: ReviewFinding[];
-  startedAt: Date;
-  endedAt: Date;
-  duration: number;
-  success: boolean;
-  errors: Array<{ path: string; error: string }>;
-  experiment: PullRequestExperimentMetrics;
-  harness?: ResolvedHarness;
-}
-
-export interface PullRequestExperimentMetrics {
-  models: string[];
-  promptVersions: string[];
-  methodCatalogVersions: string[];
-  promptTokens?: number;
-  completionTokens?: number;
-  totalTokens?: number;
-  usageUnavailableCalls: number;
-  estimatedCostUsd?: number;
-  costUnavailableCalls: number;
-  rateLimitRetries: number;
-  rateLimitWaitMs: number;
-  transientRetries: number;
-  transientWaitMs: number;
-  llmDurationMs: number;
-}
-
-export interface PullRequestFileReview {
-  path: string;
-  context?: ContextTrace;
-  changeType: 'added' | 'modified' | 'deleted';
-  additions: number;
-  deletions: number;
-  results: AgentResult[];
-  workflow?: WorkflowResult;
-  error?: string;
 }

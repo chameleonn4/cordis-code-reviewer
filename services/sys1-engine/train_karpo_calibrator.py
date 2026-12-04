@@ -23,6 +23,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from collections import defaultdict
 from typing import Any
@@ -30,7 +31,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model
 from safetensors.torch import load_file, save_file
 from transformers import AutoTokenizer
 from transformers.masking_utils import create_recurrent_attention_mask
@@ -225,6 +226,44 @@ def forward_split(
             return h_marker @ readout_weight.t()
 
 
+def fit_temperature(
+    logits_list: list[torch.Tensor],
+    labels_list: list[int],
+    t_min: float = 0.5,
+    t_max: float = 5.0,
+) -> float:
+    """Fit a single positive scalar temperature T minimizing NLL (Guo et al., ICML 2017)."""
+    if not logits_list or len(logits_list) != len(labels_list):
+        return 1.0
+    logits = torch.stack(logits_list, dim=0).float()
+    labels = torch.tensor(labels_list, dtype=torch.long)
+
+    def nll_at(t: float) -> float:
+        return float(F.cross_entropy(logits / t, labels).item())
+
+    # Coarse log-spaced grid in [t_min, t_max], followed by fine linear refinement
+    log_lo, log_hi = math.log(t_min), math.log(t_max)
+    best_t = 1.0
+    best_nll = nll_at(1.0)
+    steps = 90
+    for i in range(steps + 1):
+        t = math.exp(log_lo + (log_hi - log_lo) * (i / steps))
+        v = nll_at(t)
+        if v < best_nll:
+            best_nll = v
+            best_t = t
+
+    lo = max(t_min, best_t * 0.90)
+    hi = min(t_max, best_t * 1.10)
+    for i in range(41):
+        t = lo + (hi - lo) * (i / 40.0)
+        v = nll_at(t)
+        if v < best_nll:
+            best_nll = v
+            best_t = t
+    return round(best_t, 4)
+
+
 def evaluate_split(
     text_model: Any,
     readout_weight: torch.Tensor,
@@ -239,6 +278,8 @@ def evaluate_split(
     gate_auc_pairs: list[tuple[float, int]] = []
     triage_cm = [[0] * 3 for _ in range(3)]
     gate_cm = [[0] * 2 for _ in range(2)]
+    logits_by_task: dict[str, list[torch.Tensor]] = defaultdict(list)
+    labels_by_task: dict[str, list[int]] = defaultdict(list)
 
     for input_ids, marker_pos, k, label_idx, task_type in encoded_val:
         logits = forward_split(
@@ -249,7 +290,11 @@ def evaluate_split(
             split_idx=split_idx,
             train_mode=False,
         )[:k]
-        probs = F.softmax(logits, dim=-1)
+        logits_cpu = logits.detach().float().cpu()
+        logits_by_task[task_type].append(logits_cpu)
+        labels_by_task[task_type].append(label_idx)
+
+        probs = F.softmax(logits_cpu, dim=-1)
         pred = int(torch.argmax(probs).item())
         is_ok = int(pred == label_idx)
         correct += is_ok
@@ -262,6 +307,21 @@ def evaluate_split(
         elif task_type == "gate" and label_idx < 2 and pred < 2:
             gate_cm[label_idx][pred] += 1
             gate_auc_pairs.append((float(probs[0].item()), 1 if label_idx == 0 else 0))
+
+    # Post-hoc 1-parameter Temperature Scaling per task (monotonic: preserves AUROC & Acc identically)
+    temp_triage = fit_temperature(logits_by_task["triage"], labels_by_task["triage"])
+    temp_gate = fit_temperature(logits_by_task["gate"], labels_by_task["gate"])
+    temp_map = {"triage": temp_triage, "gate": temp_gate}
+
+    cal_brier_by_task: dict[str, list[float]] = defaultdict(list)
+    cal_ece_pairs: list[tuple[float, int]] = []
+    for task_type in ("triage", "gate"):
+        t_val = temp_map[task_type]
+        for lg, lbl in zip(logits_by_task[task_type], labels_by_task[task_type]):
+            p_cal = F.softmax(lg / t_val, dim=-1)
+            pred = int(torch.argmax(p_cal).item())
+            cal_brier_by_task[task_type].append(float(brier_multiclass(p_cal, lbl).item()))
+            cal_ece_pairs.append((float(p_cal[pred].item()), int(pred == lbl)))
 
     n = max(1, len(encoded_val))
     triage_n = sum(sum(r) for r in triage_cm)
@@ -279,6 +339,27 @@ def evaluate_split(
     all_briers = brier_by_task["triage"] + brier_by_task["gate"]
     composite_brier = 0.5 * triage_brier + 0.5 * gate_brier
 
+    cal_triage_brier = (
+        sum(cal_brier_by_task["triage"]) / len(cal_brier_by_task["triage"])
+        if cal_brier_by_task["triage"]
+        else 0.0
+    )
+    cal_gate_brier = (
+        sum(cal_brier_by_task["gate"]) / len(cal_brier_by_task["gate"])
+        if cal_brier_by_task["gate"]
+        else 0.0
+    )
+    cal_composite_brier = 0.5 * cal_triage_brier + 0.5 * cal_gate_brier
+    cal_ece = compute_ece(cal_ece_pairs)
+
+    triage_macro_f1 = compute_macro_f1(triage_cm) if triage_n else None
+    gate_auroc = compute_binary_auroc(gate_auc_pairs)
+    sel_score = (
+        0.50 * (gate_auroc or 0.0)
+        + 0.35 * (triage_macro_f1 or 0.0)
+        + 0.15 * max(0.0, 1.0 - cal_composite_brier)
+    )
+
     return {
         "n": len(encoded_val),
         "acc": correct / n,
@@ -287,10 +368,17 @@ def evaluate_split(
         "triage_brier": triage_brier,
         "gate_brier": gate_brier,
         "ece": compute_ece(ece_pairs),
+        "temp_triage": temp_triage,
+        "temp_gate": temp_gate,
+        "cal_triage_brier": cal_triage_brier,
+        "cal_gate_brier": cal_gate_brier,
+        "cal_composite_brier": cal_composite_brier,
+        "cal_ece": cal_ece,
+        "sel_score": sel_score,
         "triage_acc": (sum(triage_cm[i][i] for i in range(3)) / triage_n) if triage_n else None,
-        "triage_macro_f1": compute_macro_f1(triage_cm) if triage_n else None,
+        "triage_macro_f1": triage_macro_f1,
         "gate_acc": (sum(gate_cm[i][i] for i in range(2)) / gate_n) if gate_n else None,
-        "gate_auroc": compute_binary_auroc(gate_auc_pairs),
+        "gate_auroc": gate_auroc,
         "triage_cm": triage_cm,
         "gate_cm": gate_cm,
     }
@@ -326,13 +414,20 @@ def build_balanced_epoch_indices(
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="model/karpo-decision-4B")
-    parser.add_argument("--data", default="datasets/martian-offline/runs/dev-cal-v2.jsonl")
-    parser.add_argument("--extra-gate-data", default="datasets/martian-offline/runs/dev-cal.jsonl")
+    parser.add_argument("--init-lora", default=None, help="Optional existing LoRA adapter to incrementally continue training (co-evolution)")
+    parser.add_argument("--data", default="datasets/martian-offline/runs/dev-cal-v3-r0.jsonl")
+    parser.add_argument("--extra-gate-data", default=None)
+    parser.add_argument("--hard-examples", default=None, help="Optional Dev-only hard-example JSONL weighted 2x for co-evolution distillation")
+    parser.add_argument("--hard-weight", type=float, default=2.0)
     parser.add_argument("--split-json", default="datasets/martian-offline/split.json")
-    parser.add_argument("--out", default="services/sys1-engine/checkpoints/karpo-4b-cal-v1")
-    parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--out", default="services/sys1-engine/checkpoints/karpo-4b-cal-v3-r0")
+    parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--patience", type=int, default=3)
     parser.add_argument("--lr-lora", type=float, default=4e-5)
     parser.add_argument("--lambda-brier", type=float, default=1.0)
@@ -365,7 +460,7 @@ def main():
     train_recs = [r for r in records if r["pr_id"] not in val_prs]
     val_recs = [r for r in records if r["pr_id"] in val_prs]
 
-    # Augment ONLY Train PRs with Dev-only Gate samples from dev-cal.jsonl (Val PRs remain 100% pure v2!)
+    # Augment ONLY Train PRs with Dev-only Gate samples / Co-Evolution 2x Hard Examples (Val PRs remain 100% pure!)
     extra_added = 0
     if args.extra_gate_data and os.path.isfile(args.extra_gate_data):
         seen_keys = {(r["pr_id"], r["task_type"], r["prompt"][:160]) for r in train_recs}
@@ -374,9 +469,8 @@ def main():
                 if not line.strip():
                     continue
                 r = json.loads(line)
-                if r.get("task_type") != "gate":
-                    continue
-                if r["pr_id"] not in dev_pr_ids or r["pr_id"] in val_prs:
+                assert r["pr_id"] in dev_pr_ids, f"LEAKAGE GUARD: non-dev PR {r['pr_id']} in --extra-gate-data!"
+                if r.get("task_type") != "gate" or r["pr_id"] in val_prs:
                     continue
                 key = (r["pr_id"], r["task_type"], r["prompt"][:160])
                 if key in seen_keys:
@@ -385,6 +479,33 @@ def main():
                 train_recs.append(r)
                 extra_added += 1
 
+    hard_added = 0
+    hard_reweighted = 0
+    if args.hard_examples and os.path.isfile(args.hard_examples):
+        train_key_to_idx: dict[tuple[str, str, str], int] = {
+            (r["pr_id"], r.get("task_type", ""), r["prompt"][:100]): i
+            for i, r in enumerate(train_recs)
+        }
+        with open(args.hard_examples, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                assert r["pr_id"] in dev_pr_ids, f"LEAKAGE GUARD: non-dev PR {r['pr_id']} in --hard-examples!"
+                if r["pr_id"] in val_prs:
+                    continue
+                w = float(args.hard_weight)
+                key = (r["pr_id"], r.get("task_type", ""), r["prompt"][:100])
+                if key in train_key_to_idx:
+                    idx = train_key_to_idx[key]
+                    train_recs[idx]["sample_weight"] = max(float(train_recs[idx].get("sample_weight", 1.0)), w)
+                    hard_reweighted += 1
+                else:
+                    r["sample_weight"] = w
+                    train_key_to_idx[key] = len(train_recs)
+                    train_recs.append(r)
+                    hard_added += 1
+
     dist_tr = defaultdict(int)
     dist_va = defaultdict(int)
     for r in train_recs:
@@ -392,13 +513,17 @@ def main():
     for r in val_recs:
         dist_va[f"{r.get('task_type')}:{r['label_index']}"] += 1
     print(
-        f"[train-karpo] Split: {len(pr_ids) - len(val_prs)} Train PRs ({len(train_recs)} samples, +{extra_added} extra Dev gate) / "
+        f"[train-karpo] Split: {len(pr_ids) - len(val_prs)} Train PRs ({len(train_recs)} samples, "
+        f"+{extra_added} extra gate, +{hard_added} new hard / {hard_reweighted} reweighted@{args.hard_weight}x) / "
         f"{len(val_prs)} Val PRs ({len(val_recs)} samples)"
     )
     print(f"[train-karpo] Train dist={dict(sorted(dist_tr.items()))} | Val dist={dict(sorted(dist_va.items()))}")
 
     helper = KarpoCalibHelper(args.model, max_prefix_tokens=args.max_prefix_tokens)
-    encoded_train = [(*helper.encode_sample(r), r.get("task_type", "unknown")) for r in train_recs]
+    encoded_train = [
+        (*helper.encode_sample(r), r.get("task_type", "unknown"), float(r.get("sample_weight", 1.0)))
+        for r in train_recs
+    ]
     encoded_val = [(*helper.encode_sample(r), r.get("task_type", "unknown")) for r in val_recs]
 
     print(f"[train-karpo] Loading {args.model} (dropping vision tower, freezing readout head)...")
@@ -420,16 +545,20 @@ def main():
 
     num_layers = len(lm.layers)
     top_layers = list(range(args.split_idx, num_layers))
-    lora_cfg = LoraConfig(
-        r=8,
-        lora_alpha=16,
-        lora_dropout=0.1,
-        bias="none",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "out_proj"],
-        layers_to_transform=top_layers,
-        layers_pattern="layers",
-    )
-    peft_lm = get_peft_model(lm, lora_cfg)
+    if args.init_lora and os.path.isdir(args.init_lora):
+        print(f"[train-karpo] Loading initial LoRA weights for incremental co-evolution from {args.init_lora}...")
+        peft_lm = PeftModel.from_pretrained(lm, args.init_lora, is_trainable=True)
+    else:
+        lora_cfg = LoraConfig(
+            r=8,
+            lora_alpha=16,
+            lora_dropout=0.1,
+            bias="none",
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "out_proj"],
+            layers_to_transform=top_layers,
+            layers_pattern="layers",
+        )
+        peft_lm = get_peft_model(lm, lora_cfg)
     text_model = peft_lm.base_model.model
 
     # Frozen pre-trained fp32 readout head (zero Triage/Gate row conflict!)
@@ -447,10 +576,12 @@ def main():
     base_val = evaluate_split(text_model, readout_weight, encoded_val, args.split_idx, device)
     base_gate_auroc = base_val["gate_auroc"] or 0.5
     print(
-        f"[train-karpo] Epoch 0 (Zero-Shot) | CompBrier={base_val['composite_brier']:.4f} "
-        f"(TriB={base_val['triage_brier']:.4f}, GateB={base_val['gate_brier']:.4f}) | "
+        f"[train-karpo] Epoch 0 (Zero-Shot) | Sel={base_val['sel_score']:.4f} | "
+        f"GateAUC={base_gate_auroc:.4f} GateAcc={(base_val['gate_acc'] or 0)*100:.1f}% | "
         f"TriMacF1={(base_val['triage_macro_f1'] or 0)*100:.1f}% TriAcc={(base_val['triage_acc'] or 0)*100:.1f}% | "
-        f"GateAUC={base_gate_auroc:.4f} GateAcc={(base_val['gate_acc'] or 0)*100:.1f}% | ECE={base_val['ece']:.4f}"
+        f"CalCompBrier={base_val['cal_composite_brier']:.4f} (raw={base_val['composite_brier']:.4f}) | "
+        f"CalECE={base_val['cal_ece']:.4f} (raw={base_val['ece']:.4f}) | "
+        f"T=(tri:{base_val['temp_triage']:.2f}, gate:{base_val['temp_gate']:.2f})"
     )
 
     # Estimate total optimizer steps for smooth linear warmup (15%) + cosine decay
@@ -475,13 +606,31 @@ def main():
     if os.path.isfile(stale_readout):
         os.remove(stale_readout)
 
-    best_score = base_val["composite_brier"]
+    def save_calibration_temp(ep: int, metrics: dict[str, Any]) -> None:
+        with open(os.path.join(args.out, "calibration_temperature.json"), "w", encoding="utf-8") as tf:
+            json.dump(
+                {
+                    "triage": metrics["temp_triage"],
+                    "gate": metrics["temp_gate"],
+                    "best_epoch": ep,
+                    "sel_score": round(metrics["sel_score"], 5),
+                    "gate_auroc": round(metrics["gate_auroc"] or 0.0, 5),
+                    "triage_macro_f1": round(metrics["triage_macro_f1"] or 0.0, 5),
+                    "cal_composite_brier": round(metrics["cal_composite_brier"], 5),
+                    "cal_ece": round(metrics["cal_ece"], 5),
+                },
+                tf,
+                indent=2,
+            )
+
+    best_score = base_val["sel_score"]
     best_epoch = 0
     best_metrics = base_val
     history = [{"epoch": 0, **base_val}]
 
     save_file({"weight": readout_weight.detach().float().cpu().contiguous()}, stale_readout)
     peft_lm.save_pretrained(args.out)
+    save_calibration_temp(0, base_val)
 
     global_opt_step = 0
     epochs_no_improve = 0
@@ -494,7 +643,7 @@ def main():
         steps_in_accum = 0
 
         for step_idx, sample_idx in enumerate(order, start=1):
-            input_ids, marker_pos, k, label_idx, _ = encoded_train[sample_idx]
+            input_ids, marker_pos, k, label_idx, _, sample_w = encoded_train[sample_idx]
             logits = forward_split(
                 text_model,
                 input_ids.to(device),
@@ -507,9 +656,10 @@ def main():
             target = torch.tensor(label_idx, device=device, dtype=torch.long)
             l_ce = F.cross_entropy(logits.unsqueeze(0), target.unsqueeze(0))
             l_brier = brier_multiclass(probs, label_idx)
-            loss = (l_ce + args.lambda_brier * l_brier) / float(args.grad_accum)
+            raw_loss = sample_w * (l_ce + args.lambda_brier * l_brier)
+            loss = raw_loss / float(args.grad_accum)
             loss.backward()
-            running_loss += float((l_ce + args.lambda_brier * l_brier).detach().item())
+            running_loss += float(raw_loss.detach().item())
             steps_in_accum += 1
 
             if steps_in_accum >= args.grad_accum or step_idx == len(order):
@@ -520,29 +670,44 @@ def main():
                 steps_in_accum = 0
                 global_opt_step += 1
 
+            if step_idx % 48 == 0 or step_idx == len(order):
+                pct = 100.0 * step_idx / max(1, len(order))
+                elapsed_ep = time.perf_counter() - ep_t0
+                print(
+                    f"  [train-karpo] Ep {epoch}/{args.epochs} [{step_idx}/{len(order)} ({pct:5.1f}%)] "
+                    f"avg_loss={running_loss / step_idx:.4f} elapsed={elapsed_ep:.1f}s",
+                    flush=True,
+                )
+
         val_m = evaluate_split(text_model, readout_weight, encoded_val, args.split_idx, device)
         avg_train_loss = running_loss / max(1, len(order))
         cur_lr = optimizer.param_groups[0]["lr"]
         gate_auc = val_m["gate_auroc"] or 0.0
         history.append({"epoch": epoch, "train_loss": avg_train_loss, "lr": cur_lr, **val_m})
 
-        # Select strictly on equal-weighted Composite Brier while guarding Gate AUROC
+        # Select on discrimination + temperature-calibrated composite score:
+        # SelScore = 0.50*GateAUC + 0.35*TriMacF1 + 0.15*(1 - CalCompBrier)
+        # Ensures strong ranking/accuracy leaps are never discarded due to raw logit sharpness,
+        # while post-hoc 1-scalar temperature scaling fixes overconfidence cleanly.
         auc_ok = gate_auc >= base_gate_auroc - 0.035
-        improved = auc_ok and (val_m["composite_brier"] < best_score - 1e-4)
+        improved = auc_ok and (val_m["sel_score"] > best_score + 1e-4)
         tag = " *BEST*" if improved else (" [AUC_GUARD]" if not auc_ok else "")
         print(
             f"[train-karpo] Epoch {epoch}/{args.epochs} ({time.perf_counter()-ep_t0:.1f}s, lr={cur_lr:.1e}) | "
-            f"TrLoss={avg_train_loss:.4f} | CompBrier={val_m['composite_brier']:.4f} "
-            f"(TriB={val_m['triage_brier']:.4f}, GateB={val_m['gate_brier']:.4f}) | "
+            f"TrLoss={avg_train_loss:.4f} | Sel={val_m['sel_score']:.4f} | "
+            f"GateAUC={gate_auc:.4f} GateAcc={(val_m['gate_acc'] or 0)*100:.1f}% | "
             f"TriMacF1={(val_m['triage_macro_f1'] or 0)*100:.1f}% TriAcc={(val_m['triage_acc'] or 0)*100:.1f}% | "
-            f"GateAUC={gate_auc:.4f} GateAcc={(val_m['gate_acc'] or 0)*100:.1f}% | ECE={val_m['ece']:.4f}{tag}"
+            f"CalCompBrier={val_m['cal_composite_brier']:.4f} (raw={val_m['composite_brier']:.4f}) | "
+            f"CalECE={val_m['cal_ece']:.4f} (raw={val_m['ece']:.4f}) | "
+            f"T=(tri:{val_m['temp_triage']:.2f}, gate:{val_m['temp_gate']:.2f}){tag}"
         )
         if improved:
-            best_score = val_m["composite_brier"]
+            best_score = val_m["sel_score"]
             best_epoch = epoch
             best_metrics = val_m
             epochs_no_improve = 0
             peft_lm.save_pretrained(args.out)
+            save_calibration_temp(epoch, val_m)
         else:
             epochs_no_improve += 1
 
@@ -575,8 +740,11 @@ def main():
         json.dump(summary, f, indent=2)
     print(
         f"[train-karpo] DONE in {summary['total_seconds']}s | Peak VRAM={peak_vram:.2f}GB | "
-        f"Best Epoch={best_epoch} (CompBrier {base_val['composite_brier']:.4f} -> {best_metrics['composite_brier']:.4f}, "
-        f"GateAUC {base_gate_auroc:.4f} -> {(best_metrics['gate_auroc'] or 0):.4f}) -> {args.out}"
+        f"Best Epoch={best_epoch} (Sel {base_val['sel_score']:.4f} -> {best_metrics['sel_score']:.4f}, "
+        f"GateAUC {base_gate_auroc:.4f} -> {(best_metrics['gate_auroc'] or 0):.4f}, "
+        f"CalCompBrier {base_val['cal_composite_brier']:.4f} -> {best_metrics['cal_composite_brier']:.4f}, "
+        f"CalECE {base_val['cal_ece']:.4f} -> {best_metrics['cal_ece']:.4f}, "
+        f"T=(tri:{best_metrics['temp_triage']:.2f}, gate:{best_metrics['temp_gate']:.2f})) -> {args.out}"
     )
 
 

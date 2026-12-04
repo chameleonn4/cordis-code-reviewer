@@ -2,7 +2,6 @@ import { Context, Service } from 'cordis';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { BenchmarkCheckpoint } from './benchmark-checkpoint.js';
 import type { LLMRequest, LLMResponse } from '../../types/index.js';
 
 interface SharedRequestWaiter {
@@ -104,20 +103,30 @@ function drainCoordinator(coordinator: SharedRequestCoordinator): void {
   }
 }
 
-function recordCoordinatorRateLimit(coordinator: SharedRequestCoordinator, cooldownUntil: number): void {
+function recordCoordinatorRateLimit(
+  coordinator: SharedRequestCoordinator,
+  cooldownUntil: number,
+  disableAimdThrottle = false,
+): void {
   const now = Date.now();
   coordinator.cooldownUntil = Math.max(coordinator.cooldownUntil, cooldownUntil);
   coordinator.consecutiveSuccesses = 0;
-  coordinator.staggerAfterCooldown = true;
-  coordinator.nextDispatchAt = Math.max(coordinator.nextDispatchAt, coordinator.cooldownUntil);
-  // Multiplicative decrease at most once per 500ms burst so simultaneous in-flight 429s only halve once per wave.
-  if (now - coordinator.lastDownshiftAt >= 500) {
-    const nextCap = Math.max(1, Math.floor(coordinator.effectiveMaxConcurrentRequests / 2));
-    if (nextCap < coordinator.effectiveMaxConcurrentRequests) {
-      coordinator.effectiveMaxConcurrentRequests = nextCap;
-      coordinator.aimdDownshifts++;
+  if (!disableAimdThrottle) {
+    coordinator.staggerAfterCooldown = true;
+    coordinator.nextDispatchAt = Math.max(coordinator.nextDispatchAt, coordinator.cooldownUntil);
+    // Multiplicative decrease at most once per 500ms burst so simultaneous in-flight 429s only halve once per wave.
+    if (now - coordinator.lastDownshiftAt >= 500) {
+      const nextCap = Math.max(1, Math.floor(coordinator.effectiveMaxConcurrentRequests / 2));
+      if (nextCap < coordinator.effectiveMaxConcurrentRequests) {
+        coordinator.effectiveMaxConcurrentRequests = nextCap;
+        coordinator.aimdDownshifts++;
+      }
+      coordinator.lastDownshiftAt = now;
     }
-    coordinator.lastDownshiftAt = now;
+  } else {
+    coordinator.staggerAfterCooldown = false;
+    coordinator.effectiveMaxConcurrentRequests = coordinator.maxConcurrentRequests;
+    coordinator.nextDispatchAt = Math.max(coordinator.nextDispatchAt, coordinator.cooldownUntil);
   }
   if (coordinator.cooldownTimer) {
     clearTimeout(coordinator.cooldownTimer);
@@ -288,6 +297,10 @@ export interface LLMConfig {
   outputCostPerMillionTokens?: number;
   inputCostPerMillionTokensEnv?: string;
   outputCostPerMillionTokensEnv?: string;
+  /** Disable AIMD concurrency halving on 429 so benchmark arms always share identical fixed concurrency. */
+  disableAimdThrottle?: boolean;
+  /** Retry transient gateway 502/503/504 responses and deduct wait window from net latency. */
+  retryGateway5xx?: boolean;
 }
 
 const LLM_PROVIDER_PROFILES: Record<Exclude<LLMConfig['provider'], 'custom' | undefined>, Partial<LLMConfig>> = {
@@ -417,6 +430,8 @@ interface LLMRuntimeConfig {
   transientRetryMaxDelayMs: number;
   inputCostPerMillionTokens?: number;
   outputCostPerMillionTokens?: number;
+  disableAimdThrottle: boolean;
+  retryGateway5xx: boolean;
 }
 
 declare module 'cordis' {
@@ -514,7 +529,13 @@ export class LLMService extends Service<LLMConfig> {
         'maxTokens',
         (value) => Number.isInteger(value) && value > 0
       ),
-      timeout: runtimeConfig.timeout ?? 60000,
+      timeout: readNumber(
+        undefined,
+        'AACR_LLM_TIMEOUT_MS',
+        runtimeConfig.timeout ?? 60000,
+        'timeout',
+        (value) => Number.isInteger(value) && value >= 1000,
+      ),
       rateLimitRetryBaseDelayMs: runtimeConfig.rateLimitRetryBaseDelayMs ?? 10_000,
       rateLimitRetryMaxDelayMs: runtimeConfig.rateLimitRetryMaxDelayMs ?? 10_000,
       rateLimitRetryMaxAttempts: readNumber(
@@ -575,6 +596,10 @@ export class LLMService extends Service<LLMConfig> {
       ),
       inputCostPerMillionTokens: readRate(runtimeConfig.inputCostPerMillionTokens, runtimeConfig.inputCostPerMillionTokensEnv),
       outputCostPerMillionTokens: readRate(runtimeConfig.outputCostPerMillionTokens, runtimeConfig.outputCostPerMillionTokensEnv),
+      disableAimdThrottle:
+        runtimeConfig.disableAimdThrottle ?? process.env.AACR_LLM_DISABLE_AIMD === '1',
+      retryGateway5xx:
+        runtimeConfig.retryGateway5xx ?? process.env.AACR_LLM_RETRY_5XX === '1',
     };
     if (
       !Number.isInteger(this.llmConfig.rateLimitRetryBaseDelayMs) ||
@@ -622,25 +647,10 @@ export class LLMService extends Service<LLMConfig> {
     return this.requestCoordinator.scopeStorage.run(scope, operation);
   }
 
-  private checkpoint?: BenchmarkCheckpoint;
-  private checkpointReplayMaxTokens: number[] = [];
-  private checkpointScopes = new AsyncLocalStorage<string>();
-
-  enableCheckpoint(directory: string, identity: unknown, replayMaxTokens: number[] = []): void {
-    this.checkpoint = new BenchmarkCheckpoint(directory, identity);
-    this.checkpointReplayMaxTokens = replayMaxTokens.filter((value) => Number.isInteger(value) && value > 0);
-  }
-
-  get checkpointStatus() { return this.checkpoint?.stats ?? { replayedCalls: 0, savedCalls: 0 }; }
-
   /** Pause dispatch across all services sharing this provider; in-flight calls still finish. */
   setRequestsPaused(paused: boolean): void {
     this.requestCoordinator.paused = paused;
     drainCoordinator(this.requestCoordinator);
-  }
-
-  withCheckpointScope<T>(scope: string, operation: () => Promise<T>): Promise<T> {
-    return this.checkpointScopes.run(scope, operation);
   }
 
   getScopeConcurrency(scope: string) {
@@ -733,17 +743,6 @@ export class LLMService extends Service<LLMConfig> {
       const apiEndpoint = this.llmConfig.baseURL.endsWith('/chat/completions')
         ? this.llmConfig.baseURL
         : `${this.llmConfig.baseURL}/chat/completions`;
-      const checkpointScope = this.checkpointScopes.getStore();
-      const callKey = this.checkpoint && checkpointScope
-        ? this.checkpoint.nextCallKey(checkpointScope, { apiEndpoint, payload }) : undefined;
-      const replayKeys = this.checkpoint && checkpointScope
-        ? this.checkpointReplayMaxTokens.filter((maxTokens) => maxTokens !== payload.max_tokens).map((maxTokens) => this.checkpoint!.nextCallKey(checkpointScope, { apiEndpoint, payload: { ...payload, max_tokens: maxTokens } })) : [];
-      if (callKey && this.checkpoint) {
-        for (const key of [callKey, ...replayKeys]) {
-          const cached = this.checkpoint.read<LLMResponse>(key);
-          if (cached) { this.checkpoint.stats.replayedCalls++; return cached; }
-        }
-      }
 
       for (;;) {
         const waitStartedAt = Date.now();
@@ -764,6 +763,7 @@ export class LLMService extends Service<LLMConfig> {
           requestController.abort();
         }, this.llmConfig.timeout);
 
+        const attemptStartedAt = Date.now();
         try {
           const response = await fetch(apiEndpoint, {
             method: 'POST',
@@ -777,6 +777,11 @@ export class LLMService extends Service<LLMConfig> {
 
           if (response.status === 429) {
             const errorText = await response.text().catch(() => '');
+            if (/budget_exceeded|insufficient_quota|budget has been exceeded/i.test(errorText)) {
+              throw new Error(
+                `LLM API错误 (429 预算/配额耗尽，立即中止不重试): ${this.sanitizeErrorText(errorText)}`,
+              );
+            }
             const retryAfterMs = this.getRetryAfterMs(response);
             if (this.llmConfig.rateLimitRetryMaxAttempts === 0) {
               throw new Error(
@@ -796,16 +801,51 @@ export class LLMService extends Service<LLMConfig> {
             const cooldownMs = this.config.provider === 'bcilite'
               ? Math.max(1_000, fallbackDelayMs)
               : Math.max(1_000, fallbackDelayMs, retryAfterMs ?? 0);
-            recordCoordinatorRateLimit(this.requestCoordinator, Date.now() + cooldownMs);
+            recordCoordinatorRateLimit(
+              this.requestCoordinator,
+              Date.now() + cooldownMs,
+              this.llmConfig.disableAimdThrottle,
+            );
             rateLimitRetries++;
-            logger.warn('LLM 服务过载，触发 AIMD 降速并等待错峰重试', {
+            logger.warn(
+              this.llmConfig.disableAimdThrottle
+                ? 'LLM 服务过载，等待冷却后保持固定并发重试'
+                : 'LLM 服务过载，触发 AIMD 降速并等待错峰重试',
+              {
+                status: response.status,
+                retry: rateLimitRetries,
+                effectiveMax: this.requestCoordinator.effectiveMaxConcurrentRequests,
+                configuredMax: this.requestCoordinator.maxConcurrentRequests,
+                waitMs: Math.max(0, this.requestCoordinator.cooldownUntil - Date.now()),
+                error: this.sanitizeErrorText(errorText).slice(0, 200),
+              },
+            );
+            continue;
+          }
+
+          if (
+            this.llmConfig.retryGateway5xx &&
+            (response.status === 502 || response.status === 503 || response.status === 504) &&
+            (this.llmConfig.transientRetryMaxAttempts === -1 || transientRetries < this.llmConfig.transientRetryMaxAttempts)
+          ) {
+            const errorText = await response.text().catch(() => '');
+            const delayMs = Math.min(
+              this.llmConfig.transientRetryBaseDelayMs * 2 ** Math.min(transientRetries, 20),
+              this.llmConfig.transientRetryMaxDelayMs,
+            );
+            transientRetries++;
+            logger.warn('LLM 网关暂时异常 (5xx)，等待后保持固定并发自动重试', {
               status: response.status,
-              retry: rateLimitRetries,
-              effectiveMax: this.requestCoordinator.effectiveMaxConcurrentRequests,
-              configuredMax: this.requestCoordinator.maxConcurrentRequests,
-              waitMs: Math.max(0, this.requestCoordinator.cooldownUntil - Date.now()),
+              retry: transientRetries,
+              waitMs: delayMs,
               error: this.sanitizeErrorText(errorText).slice(0, 200),
             });
+            releasePermit();
+            const retryWaitStartedAt = Date.now();
+            await this.waitForDuration(delayMs, operationController.signal);
+            const retryWaitEndedAt = Date.now();
+            transientWaitMs += retryWaitEndedAt - retryWaitStartedAt;
+            externalWaitIntervals.push([attemptStartedAt, retryWaitEndedAt]);
             continue;
           }
 
@@ -863,14 +903,6 @@ export class LLMService extends Service<LLMConfig> {
             transientWaitMs,
             externalWaitIntervals,
           };
-          let replayable = Boolean(content.trim()) && choice?.finish_reason !== 'length' && !choice?.message?.refusal;
-          if (replayable && request.responseFormat?.type === 'json_object') {
-            try { JSON.parse(content); } catch { replayable = false; }
-          }
-          if (callKey && this.checkpoint && replayable) {
-            this.checkpoint.write(callKey, result);
-            this.checkpoint.stats.savedCalls++;
-          }
           return result;
         } catch (error) {
           if (
@@ -893,7 +925,10 @@ export class LLMService extends Service<LLMConfig> {
             const retryWaitEndedAt = Date.now();
             const delta = retryWaitEndedAt - retryWaitStartedAt;
             transientWaitMs += delta;
-            if (delta > 0) externalWaitIntervals.push([retryWaitStartedAt, retryWaitEndedAt]);
+            // Deduct BOTH the hung/timed-out attempt window AND backoff wait so gateway stalls never skew net latency
+            if (retryWaitEndedAt > attemptStartedAt) {
+              externalWaitIntervals.push([attemptStartedAt, retryWaitEndedAt]);
+            }
             continue;
           }
           throw error;

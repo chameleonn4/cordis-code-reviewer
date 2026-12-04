@@ -19,6 +19,7 @@ import { startOfficialCordis } from './official-loader.js';
 import { runMartianArm } from './benchmark-martian.js';
 import {
   DEFAULT_DUAL_SYSTEM_SPEC,
+  DEFAULT_V3_HIGH_RECALL_SPEC,
   shouldPromoteCandidate,
 } from '../src/plugins/services/rsi-evolver.js';
 import type { DualSystemSpec, RsiIterationRecord } from '../src/types/dual-system.js';
@@ -35,16 +36,28 @@ function parseArg(flag: string): string | undefined {
 async function main() {
   const rounds = Number.parseInt(parseArg('--rounds') ?? '3', 10);
   const limit = parseArg('--limit') ? Number.parseInt(parseArg('--limit')!, 10) : undefined;
-  const armId = ((parseArg('--arm') ?? 'M4').toUpperCase()) as 'E2' | 'E3' | 'E4' | 'E5' | 'M2' | 'M3' | 'M4' | 'M4-LLM';
+  const armId = ((parseArg('--arm') ?? 'M4').toUpperCase()) as
+    | 'E2'
+    | 'E3'
+    | 'E4'
+    | 'E5'
+    | 'M2'
+    | 'M3'
+    | 'M4'
+    | 'M4-LLM'
+    | 'V3-OPT-A'
+    | 'V3-FAST'
+    | 'V3-COEVOLVED';
   const concurrency = parseArg('--concurrency') ? Number.parseInt(parseArg('--concurrency')!, 10) : 10;
   const initSpecPath = parseArg('--spec');
   const runId = parseArg('--run-id') ?? `rsi-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
   const outDir = path.join(ROOT, 'datasets', 'martian-offline', 'runs', 'rsi', runId);
   fs.mkdirSync(outDir, { recursive: true });
 
+  const defaultSpec = armId.startsWith('V3') ? DEFAULT_V3_HIGH_RECALL_SPEC : DEFAULT_DUAL_SYSTEM_SPEC;
   let bestSpec: DualSystemSpec = initSpecPath
     ? (JSON.parse(fs.readFileSync(initSpecPath, 'utf8')) as DualSystemSpec)
-    : DEFAULT_DUAL_SYSTEM_SPEC;
+    : defaultSpec;
 
   const runtime = await startOfficialCordis();
   try {

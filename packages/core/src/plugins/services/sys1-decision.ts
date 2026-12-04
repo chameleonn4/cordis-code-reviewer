@@ -25,7 +25,12 @@ import type {
   Sys1TriageDecision,
   TTTAuxTask,
 } from '../../types/dual-system.js';
-import { buildPrSys1Prefix } from '../../context/ttt-task-builder.js';
+import {
+  buildPrSys1GatePrefix,
+  buildPrSys1Prefix,
+  extractLocalDiffHunk,
+} from '../../context/ttt-task-builder.js';
+import type { CrossFileCandidate, SymbolEvidenceItem } from './repo-context-retriever.js';
 
 export interface Sys1DecisionConfig {
   /** Base URL of local FastAPI sys1-engine */
@@ -46,6 +51,10 @@ export interface Sys1DecisionConfig {
   triageSkipThreshold?: number;
   /** Accept findings when P(real_bug) >= this threshold */
   gateBugThreshold?: number;
+  /** Whether auxiliary Agnes routes (find_relevant / recall_audit) use LoRA (default false = native zero-shot karpo-4B) */
+  useLoraForAuxRoutes?: boolean;
+  /** Threshold for recall_audit Pass-2 trigger */
+  recallAuditThreshold?: number;
   /** Request timeout in ms */
   timeoutMs?: number;
 }
@@ -92,6 +101,30 @@ export interface Sys1GateBatchResult {
   accepted: ReviewFinding[];
   rejected: ReviewFinding[];
   tttMetrics?: Sys1TTTMetrics;
+}
+
+export interface Sys1FindRelevantResult {
+  selected: CrossFileCandidate[];
+  scores: Array<{ id: string; path: string; prob: number; kept: boolean }>;
+}
+
+export interface Sys1RecallAuditResult {
+  flaggedFiles: GitFileChange[];
+  scores: Array<{ filePath: string; needPass2Prob: number; triggered: boolean }>;
+}
+
+export interface Sys1GrayZoneRejudgeItem {
+  finding: ReviewFinding;
+  evidence: SymbolEvidenceItem[];
+}
+
+export interface Sys1GrayZoneRejudgeResult {
+  results: Array<{
+    findingId: string;
+    realBugProbability: number;
+    rawRealBugProbability?: number;
+    entropy: number;
+  }>;
 }
 
 const ALWAYS_SKIP_PATTERNS = [
@@ -211,6 +244,7 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
           filePath: file.path,
           riskTier: 'skip',
           reviewProbability: 0,
+          highRiskProbability: 0,
           contextPolicy: 'diff-only',
           entropy: 0,
           skipped: true,
@@ -226,6 +260,7 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
           filePath: file.path,
           riskTier: 'high',
           reviewProbability: 1.0,
+          highRiskProbability: 1.0,
           contextPolicy: 'diff-only',
           entropy: 0,
           skipped: false,
@@ -277,6 +312,7 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
         filePath: f.path,
         riskTier,
         reviewProbability: pReview,
+        highRiskProbability: pHigh,
         contextPolicy,
         entropy: dec?.entropy ?? 0,
         skipped,
@@ -291,14 +327,13 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
   }
 
   /**
-   * L2 Precision Gatekeeper:
-   * Evaluates each L1-verified candidate finding against the file diff to produce a calibrated
-   * probability P(RealBug | diff, finding, evidence).
+   * L2 Precision Gatekeeper (PR-level single batch + single shared RMSNorm TTT):
+   * Evaluates ALL L1-verified candidate findings across the entire PR in ONE request,
+   * running ephemeral RMSNorm TTT at most ONCE per PR (~3.0s) instead of per file.
    */
-  async gateFindings(
+  async gatePrFindings(
     prTitle: string,
     diff: GitDiffInfo,
-    fileChange: GitFileChange,
     findings: ReviewFinding[],
     tttTasks: TTTAuxTask[] = [],
     overrides: Partial<Sys1DecisionConfig> = {},
@@ -321,20 +356,30 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
       return { decisions, accepted: [...findings], rejected: [] };
     }
 
-    const prefix = buildPrSys1Prefix(prTitle, diff, fileChange);
-    const questions: EngineQuestion[] = findings.map((f, idx) => ({
-      id: `gate:${idx}`,
-      prompt:
-        `Candidate review comment on \`${f.file}\` line ${f.line ?? f.startLine ?? '?'} [${f.severity}/${f.type}]:\n` +
-        `Summary: ${f.message}\n` +
-        (f.description ? `Details: ${f.description.slice(0, 400)}\n` : '') +
-        (f.code ? `Cited code: \`${f.code.slice(0, 200)}\`\n` : '') +
-        `Is this a genuine, concrete defect introduced or exposed by this PR (not a stylistic nitpick, speculative guess, or false positive)?`,
-      options: [
-        { label: 'real_bug', description: 'Yes — genuine, concrete bug, security, concurrency, data integrity, or API defect' },
-        { label: 'false_positive', description: 'No — false positive, speculative concern, stylistic nitpick, or already handled' },
-      ],
-    }));
+    const prefix = buildPrSys1GatePrefix(
+      prTitle,
+      diff,
+      findings.map((f) => f.file),
+    );
+    const fileByPath = new Map(diff.files.map((f) => [f.path, f]));
+    const questions: EngineQuestion[] = findings.map((f, idx) => {
+      const targetLine = f.line ?? f.startLine ?? 1;
+      const localHunk = extractLocalDiffHunk(fileByPath.get(f.file), targetLine, 650);
+      return {
+        id: `gate:${idx}`,
+        prompt:
+          `Candidate review comment on \`${f.file}\` line ${targetLine} [${f.severity}/${f.type}]:\n` +
+          `Summary: ${f.message}\n` +
+          (f.description ? `Details: ${f.description.slice(0, 380)}\n` : '') +
+          (f.code ? `Cited code: \`${f.code.slice(0, 200)}\`\n` : '') +
+          (localHunk ? `Local diff around line ${targetLine}:\n${localHunk}\n` : '') +
+          `Is this a genuine, concrete defect introduced or exposed by this PR (not a stylistic nitpick, speculative guess, or false positive)?`,
+        options: [
+          { label: 'real_bug', description: 'Yes — genuine, concrete bug, security, concurrency, data integrity, or API defect' },
+          { label: 'false_positive', description: 'No — false positive, speculative concern, stylistic nitpick, or already handled' },
+        ],
+      };
+    });
 
     const response = await this.callEngine({
       prefix,
@@ -389,6 +434,246 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
       rejected,
       tttMetrics: response.ttt_metrics,
     };
+  }
+
+  /**
+   * L2 Precision Gatekeeper (single-file wrapper kept for backward compatibility).
+   */
+  async gateFindings(
+    prTitle: string,
+    diff: GitDiffInfo,
+    _fileChange: GitFileChange,
+    findings: ReviewFinding[],
+    tttTasks: TTTAuxTask[] = [],
+    overrides: Partial<Sys1DecisionConfig> = {},
+  ): Promise<Sys1GateBatchResult> {
+    return this.gatePrFindings(prTitle, diff, findings, tttTasks, overrides);
+  }
+
+  /**
+   * V3 Agnes Route 1 (`uses.find` -> `find_relevant`):
+   * Stage-2 semantic cross-file reranker over BM25 Top-16 candidate summaries in ONE
+   * single bidirectional forward pass (~150-200ms, 0 Brain LLM tokens).
+   */
+  async findRelevantSnippets(
+    prTitle: string,
+    fileChange: GitFileChange,
+    candidates: readonly CrossFileCandidate[],
+    overrides: Partial<Sys1DecisionConfig> = {},
+    options: { primaryThreshold?: number; fallbackThreshold?: number; maxKeep?: number } = {},
+  ): Promise<Sys1FindRelevantResult> {
+    const opts = this.getRuntimeOptions(overrides);
+    const primaryThreshold = options.primaryThreshold ?? 0.45;
+    const fallbackThreshold = options.fallbackThreshold ?? 0.20;
+    const maxKeep = options.maxKeep ?? 6;
+
+    if (candidates.length === 0) {
+      return { selected: [], scores: [] };
+    }
+    if (!opts.enabled) {
+      const selected = candidates.slice(0, maxKeep);
+      return {
+        selected,
+        scores: candidates.map((c, idx) => ({
+          id: c.id,
+          path: c.path,
+          prob: idx < maxKeep ? 1 : 0,
+          kept: idx < maxKeep,
+        })),
+      };
+    }
+
+    const prefix =
+      `Pull Request: ${prTitle}\n` +
+      `Target File Under Review: ${fileChange.path} (+${fileChange.additions}/-${fileChange.deletions})\n` +
+      `Target Diff:\n${(fileChange.diff ?? '').slice(0, 1600)}`;
+
+    const bounded = candidates.slice(0, 16);
+    const questions: EngineQuestion[] = bounded.map((cand, idx) => ({
+      id: `find:${idx}`,
+      prompt:
+        `Cross-file candidate [${cand.kind}] \`${cand.path}\` lines ${cand.startLine}-${cand.endLine}` +
+        (cand.symbol ? ` (symbol: ${cand.symbol})` : '') +
+        `:\n${cand.summary.slice(0, 256)}\n` +
+        `Is this cross-file snippet directly relevant for checking bugs, contracts, callers, or edge cases in \`${fileChange.path}\`?`,
+      options: [
+        { label: 'relevant', description: 'Yes — directly helps verify contracts, callers, callees, types, or invariants for the target diff' },
+        { label: 'irrelevant', description: 'No — unrelated boilerplate, tangential usage, or noise' },
+      ],
+    }));
+
+    const useLoraAux = overrides.useLoraForAuxRoutes ?? this.config.useLoraForAuxRoutes ?? false;
+    const response = await this.callEngine({
+      prefix,
+      questions,
+      debias: opts.debias,
+      use_lora: useLoraAux,
+      ttt: this.buildTttConfig(false),
+      ttt_tasks: [],
+      max_prefix_tokens: 1024,
+    });
+
+    const scored = bounded.map((cand, idx) => {
+      const dec = response.decisions.find((d) => d.id === `find:${idx}`);
+      const prob = dec?.probabilities['relevant'] ?? 0;
+      return { cand, prob };
+    });
+    scored.sort((a, b) => b.prob - a.prob);
+
+    let kept = scored.filter((s) => s.prob >= primaryThreshold).slice(0, maxKeep);
+    if (kept.length < 2) {
+      kept = scored.filter((s) => s.prob >= fallbackThreshold).slice(0, Math.min(4, maxKeep));
+    }
+    const keptIds = new Set(kept.map((k) => k.cand.id));
+
+    return {
+      selected: kept.map((k) => k.cand),
+      scores: scored.map((s) => ({
+        id: s.cand.id,
+        path: s.cand.path,
+        prob: s.prob,
+        kept: keptIds.has(s.cand.id),
+      })),
+    };
+  }
+
+  /**
+   * V3 Agnes Route 2 (`uses.stop` -> `recall_audit`):
+   * Audits high-risk (`full-repo`) files that produced 0 findings in Pass-1 in ONE batched
+   * forward pass (~60-120ms), triggering Pass-2 adversarial hunter ONLY on high-miss-risk files.
+   */
+  async auditEmptyFilesForPass2(
+    prTitle: string,
+    diff: GitDiffInfo,
+    emptyFiles: readonly GitFileChange[],
+    overrides: Partial<Sys1DecisionConfig> = {},
+    maxPass2Files = 4,
+  ): Promise<Sys1RecallAuditResult> {
+    const opts = this.getRuntimeOptions(overrides);
+    const threshold = overrides.recallAuditThreshold ?? this.config.recallAuditThreshold ?? 0.50;
+    if (emptyFiles.length === 0 || !opts.enabled) {
+      return { flaggedFiles: [], scores: [] };
+    }
+
+    const prefix = buildPrSys1GatePrefix(
+      prTitle,
+      diff,
+      emptyFiles.map((f) => f.path),
+    );
+    const questions: EngineQuestion[] = emptyFiles.map((f, idx) => ({
+      id: `audit:${idx}`,
+      prompt:
+        `First-pass code review reported 0 defects for high-risk file \`${f.path}\` (+${f.additions}/-${f.deletions}).\n` +
+        `Diff preview:\n${(f.diff ?? '').slice(0, 500)}\n` +
+        `Does this file contain complex logic, state transitions, error paths, deleted checks, auth/security, or cross-file contract changes with high risk of a missed bug that merits a focused second-pass audit?`,
+      options: [
+        { label: 'need_pass2', description: 'Yes — high risk of a missed real bug (logic, contract, deleted guard, concurrency, or security); run second pass' },
+        { label: 'clean', description: 'No — straightforward or low-risk change; empty first pass is likely accurate' },
+      ],
+    }));
+
+    const useLoraAux = overrides.useLoraForAuxRoutes ?? this.config.useLoraForAuxRoutes ?? false;
+    const response = await this.callEngine({
+      prefix,
+      questions,
+      debias: opts.debias,
+      use_lora: useLoraAux,
+      ttt: this.buildTttConfig(false),
+      ttt_tasks: [],
+      max_prefix_tokens: 1536,
+    });
+
+    const scored = emptyFiles.map((f, idx) => {
+      const dec = response.decisions.find((d) => d.id === `audit:${idx}`);
+      const needPass2Prob = dec?.probabilities['need_pass2'] ?? 0;
+      return { file: f, needPass2Prob };
+    });
+    scored.sort((a, b) => b.needPass2Prob - a.needPass2Prob);
+
+    const flagged = scored
+      .filter((s) => s.needPass2Prob >= threshold)
+      .slice(0, maxPass2Files);
+    const flaggedSet = new Set(flagged.map((s) => s.file.path));
+
+    return {
+      flaggedFiles: flagged.map((s) => s.file),
+      scores: scored.map((s) => ({
+        filePath: s.file.path,
+        needPass2Prob: s.needPass2Prob,
+        triggered: flaggedSet.has(s.file.path),
+      })),
+    };
+  }
+
+  /**
+   * V3 Agnes Route 3 (`uses.batch` -> Gray-Zone 1-Hop Re-Judgment):
+   * Re-scores gray-zone L2 findings in ONE single batched forward pass after appending
+   * deterministic 1-Hop cross-file code evidence (0 extra Brain LLM calls).
+   */
+  async rejudgeGrayZoneFindings(
+    prTitle: string,
+    diff: GitDiffInfo,
+    items: readonly Sys1GrayZoneRejudgeItem[],
+    overrides: Partial<Sys1DecisionConfig> = {},
+  ): Promise<Sys1GrayZoneRejudgeResult> {
+    const opts = this.getRuntimeOptions(overrides);
+    if (items.length === 0 || !opts.enabled) {
+      return { results: [] };
+    }
+
+    const prefix = buildPrSys1GatePrefix(
+      prTitle,
+      diff,
+      items.map((it) => it.finding.file),
+    );
+    const fileByPath = new Map(diff.files.map((f) => [f.path, f]));
+    const questions: EngineQuestion[] = items.map(({ finding: f, evidence }, idx) => {
+      const targetLine = f.line ?? f.startLine ?? 1;
+      const localHunk = extractLocalDiffHunk(fileByPath.get(f.file), targetLine, 550);
+      const evBlock = evidence
+        .map(
+          (e) =>
+            `[${e.kind}] ${e.filePath}:${e.startLine}-${e.endLine} (symbol \`${e.symbol}\`):\n${e.excerpt.slice(0, 420)}`,
+        )
+        .join('\n---\n');
+      return {
+        id: `gray:${idx}`,
+        prompt:
+          `Candidate review comment on \`${f.file}\` line ${targetLine} [${f.severity}/${f.type}]:\n` +
+          `Summary: ${f.message}\n` +
+          (f.description ? `Details: ${f.description.slice(0, 350)}\n` : '') +
+          (f.code ? `Cited code: \`${f.code.slice(0, 180)}\`\n` : '') +
+          (localHunk ? `Local diff around line ${targetLine}:\n${localHunk}\n` : '') +
+          `Additional Cross-File Context (may confirm, refute, or be neutral):\n${evBlock}\n` +
+          `Considering BOTH the local diff and this additional cross-file context, is this a genuine, concrete defect introduced or exposed by this PR?`,
+        options: [
+          { label: 'real_bug', description: 'Yes — genuine, concrete bug, security, concurrency, data integrity, or API defect supported by the diff or cross-file context' },
+          { label: 'false_positive', description: 'No — false positive, speculative concern, or stylistic nitpick' },
+        ],
+      };
+    });
+
+    const response = await this.callEngine({
+      prefix,
+      questions,
+      debias: opts.debias,
+      use_lora: opts.useLora,
+      ttt: this.buildTttConfig(false),
+      ttt_tasks: [],
+      max_prefix_tokens: 2048,
+    });
+
+    const results = items.map(({ finding: f }, idx) => {
+      const dec = response.decisions.find((d) => d.id === `gray:${idx}`);
+      return {
+        findingId: f.id,
+        realBugProbability: dec?.probabilities['real_bug'] ?? (f.metadata?.sys1RealBugProbability as number | undefined) ?? 0.5,
+        rawRealBugProbability: dec?.raw_probabilities_unpermuted?.['real_bug'],
+        entropy: dec?.entropy ?? 0,
+      };
+    });
+
+    return { results };
   }
 }
 

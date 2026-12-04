@@ -127,8 +127,10 @@ class KarpoSys1Engine:
         self.readout_cal: torch.Tensor | None = None
         self.has_lora = False
         self.has_peft_adapter = False
+        self.temp_triage: float = 1.0
+        self.temp_gate: float = 1.0
 
-        # Optional Dev-calibrated checkpoint (calibrated readout head and/or PEFT LoRA adapter)
+        # Optional Dev-calibrated checkpoint (calibrated readout head and/or PEFT LoRA adapter + temperature)
         if lora_path and os.path.isdir(lora_path):
             cal_readout_path = os.path.join(lora_path, "readout_cal.safetensors")
             if os.path.isfile(cal_readout_path):
@@ -149,6 +151,17 @@ class KarpoSys1Engine:
                     p.requires_grad = False
                 self.has_peft_adapter = True
                 self.has_lora = True
+
+            temp_path = os.path.join(lora_path, "calibration_temperature.json")
+            if os.path.isfile(temp_path):
+                with open(temp_path, "r", encoding="utf-8") as tf:
+                    temp_cfg = json.load(tf)
+                self.temp_triage = max(0.25, float(temp_cfg.get("triage", 1.0)))
+                self.temp_gate = max(0.25, float(temp_cfg.get("gate", 1.0)))
+                print(
+                    f"[sys1-karpo] Loaded post-hoc calibration temperatures from {temp_path}: "
+                    f"triage={self.temp_triage:.4f}, gate={self.temp_gate:.4f}"
+                )
 
         self.lm = lm
         self._layers = self._resolve_layers()
@@ -577,27 +590,65 @@ class KarpoSys1Engine:
         }
         return metrics, params, backups
 
+    def _resolve_temperature(self, q_id: str, adapter_active: bool) -> float:
+        """Resolve per-task post-hoc temperature scaling (1.0 when zero-shot or auxiliary routes)."""
+        if not adapter_active:
+            return 1.0
+        if q_id.startswith("triage:"):
+            return self.temp_triage
+        if q_id.startswith("gate:") or q_id.startswith("gray:") or q_id.startswith("rejudge:"):
+            return self.temp_gate
+        return 1.0
+
     def _score_question_batch(
         self,
         state: str,
         questions: list[tuple[str, list[str]]],
         readout_weight: torch.Tensor,
+        max_batch_questions: int = 6,
+        temperatures: list[float] | None = None,
     ) -> list[torch.Tensor]:
         """
-        Score all questions in ONE single bidirectional forward pass; recursively splits
-        only if total token count exceeds `max_seq_len`.
+        Score questions in deterministic small batches (<= max_batch_questions) to prevent
+        bidirectional attention dilution and order-dependent midpoint splits on large PRs,
+        recursively splitting only if a single chunk still exceeds `max_seq_len`.
         Returns list of probability tensors `[K_i]` on CPU.
         """
+        temps = temperatures if temperatures is not None else [1.0] * len(questions)
+        if len(questions) > max_batch_questions:
+            out: list[torch.Tensor] = []
+            for start in range(0, len(questions), max_batch_questions):
+                out.extend(
+                    self._score_question_batch(
+                        state,
+                        questions[start : start + max_batch_questions],
+                        readout_weight,
+                        max_batch_questions=max_batch_questions,
+                        temperatures=temps[start : start + max_batch_questions],
+                    )
+                )
+            return out
+
         input_ids, markers = self._encode_joint_preview(state, questions)
         if input_ids.shape[1] > self.max_seq_len and len(questions) > 1:
             mid = len(questions) // 2
-            return self._score_question_batch(state, questions[:mid], readout_weight) + (
-                self._score_question_batch(state, questions[mid:], readout_weight)
+            return self._score_question_batch(
+                state,
+                questions[:mid],
+                readout_weight,
+                max_batch_questions=max_batch_questions,
+                temperatures=temps[:mid],
+            ) + self._score_question_batch(
+                state,
+                questions[mid:],
+                readout_weight,
+                max_batch_questions=max_batch_questions,
+                temperatures=temps[mid:],
             )
         with torch.no_grad():
             logits = self._forward_full(input_ids, markers, readout_weight)
             return [
-                F.softmax(logits[i, : len(opt_texts)], dim=-1).cpu()
+                F.softmax(logits[i, : len(opt_texts)] / float(temps[i]), dim=-1).cpu()
                 for i, (_, opt_texts) in enumerate(questions)
             ]
 
@@ -642,7 +693,10 @@ class KarpoSys1Engine:
 
                 # Pass 1: Original option order (ALL questions in ONE forward pass!)
                 orig_qs = [(q.prompt, [o.description for o in q.options]) for q in req.questions]
-                orig_probs = self._score_question_batch(state, orig_qs, readout_weight)
+                orig_temps = [self._resolve_temperature(q.id, adapter_active) for q in req.questions]
+                orig_probs = self._score_question_batch(
+                    state, orig_qs, readout_weight, temperatures=orig_temps
+                )
 
                 if req.debias:
                     # Optional cyclic permutation averaging (for ablation parity if requested)
@@ -654,11 +708,15 @@ class KarpoSys1Engine:
                         if not active_indices:
                             break
                         perm_qs = []
+                        perm_temps = []
                         for idx in active_indices:
                             q = req.questions[idx]
                             perm_opts = q.options[shift:] + q.options[:shift]
                             perm_qs.append((q.prompt, [o.description for o in perm_opts]))
-                        perm_probs = self._score_question_batch(state, perm_qs, readout_weight)
+                            perm_temps.append(orig_temps[idx])
+                        perm_probs = self._score_question_batch(
+                            state, perm_qs, readout_weight, temperatures=perm_temps
+                        )
                         for idx, p_perm in zip(active_indices, perm_probs):
                             k = len(req.questions[idx].options)
                             aligned = torch.stack([p_perm[(i - shift) % k] for i in range(k)])

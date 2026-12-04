@@ -13,8 +13,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startOfficialCordis, type OfficialCordisRuntime } from './official-loader.js';
-import { parseUnifiedDiff } from '../src/plugins/services/dual-system-orchestrator.js';
-import { DEFAULT_DUAL_SYSTEM_SPEC } from '../src/plugins/services/rsi-evolver.js';
+import {
+  parseUnifiedDiff,
+  type DualSystemReviewOptions,
+} from '../src/plugins/services/dual-system-orchestrator.js';
+import {
+  DEFAULT_DUAL_SYSTEM_SPEC,
+  DEFAULT_V3_HIGH_RECALL_SPEC,
+} from '../src/plugins/services/rsi-evolver.js';
 import { buildPrSys1Prefix } from '../src/context/ttt-task-builder.js';
 import type {
   AggregateMartianReport,
@@ -28,15 +34,55 @@ import type { Sys1DecisionConfig } from '../src/plugins/services/sys1-decision.j
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 loadDotenv({ path: path.join(ROOT, '.env') });
 
+// Fair benchmark latency protocol (fixed concurrency, no AIMD slow-crawl, 90s request timeout, retry gateway 5xx)
+if (process.env.AACR_LLM_DISABLE_AIMD === undefined) process.env.AACR_LLM_DISABLE_AIMD = '1';
+if (process.env.AACR_LLM_TIMEOUT_MS === undefined) process.env.AACR_LLM_TIMEOUT_MS = '90000';
+if (process.env.AACR_LLM_RETRY_5XX === undefined) process.env.AACR_LLM_RETRY_5XX = '1';
+
 const DATASET_PATH = path.join(ROOT, 'datasets', 'martian-offline', 'split.json');
 const RUNS_DIR = path.join(ROOT, 'datasets', 'martian-offline', 'runs');
 
-type ArmId = 'E0' | 'E1' | 'E2' | 'E3' | 'E4' | 'E5' | 'M0' | 'M1' | 'M2' | 'M3' | 'M4' | 'M4-LLM';
+type ArmId =
+  | 'E0'
+  | 'E1'
+  | 'E2'
+  | 'E3'
+  | 'E4'
+  | 'E5'
+  | 'M0'
+  | 'M1'
+  | 'M2'
+  | 'M3'
+  | 'M4'
+  | 'M4-LLM'
+  | 'SMOKE-A'
+  | 'SMOKE-B'
+  | 'SMOKE-C'
+  | 'V3-OPT-A'
+  | 'V3-BASE'
+  | 'V3-FAST'
+  | 'V3-COEVOLVED';
 
 interface ArmPreset {
   label: string;
   sys1: Partial<Sys1DecisionConfig>;
   contextMode: 'diff-only' | 'full-repo' | 'auto';
+  defaultSpec?: DualSystemSpec;
+  orchestratorOptions?: Partial<
+    Pick<
+      DualSystemReviewOptions,
+      | 'hunterMode'
+      | 'enablePrChangeMap'
+      | 'fullRepoTopRatio'
+      | 'fullRepoMinProb'
+      | 'enableFindRelevant'
+      | 'enableRecallAudit'
+      | 'recallAuditThreshold'
+      | 'enableGrayZoneVerify'
+      | 'gateLowThreshold'
+      | 'gateHighThreshold'
+    >
+  >;
 }
 
 const ARM_PRESETS: Record<ArmId, ArmPreset> = {
@@ -100,6 +146,113 @@ const ARM_PRESETS: Record<ArmId, ArmPreset> = {
     sys1: { enabled: true, debias: true, useLora: true, enableTtt: true },
     contextMode: 'auto',
   },
+  'SMOKE-A': {
+    label: 'V3 Smoke-A: High-Recall Brain + PR Change Map + Activated Full-Repo + Zero-Shot karpo-4B',
+    sys1: { enabled: true, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      fullRepoTopRatio: 0.5,
+      fullRepoMinProb: 0.3,
+      enableFindRelevant: false,
+      enableGrayZoneVerify: false,
+      enableRecallAudit: false,
+    },
+  },
+  'SMOKE-B': {
+    label: 'V3 Smoke-B: Smoke-A + BM25->karpo-4B find_relevant + Gray-Zone 1-Hop Verify',
+    sys1: { enabled: true, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      fullRepoTopRatio: 0.5,
+      fullRepoMinProb: 0.3,
+      enableFindRelevant: true,
+      enableGrayZoneVerify: true,
+      enableRecallAudit: false,
+    },
+  },
+  'SMOKE-C': {
+    label: 'V3 Smoke-C: Smoke-B + recall_audit Conditional Pass-2 Sweep',
+    sys1: { enabled: true, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      fullRepoTopRatio: 0.5,
+      fullRepoMinProb: 0.3,
+      enableFindRelevant: true,
+      enableGrayZoneVerify: true,
+      enableRecallAudit: true,
+    },
+  },
+  'V3-OPT-A': {
+    label: 'V3 Option-A: High-Recall + Local-Hunk Batch Gate + find_relevant + Stabilized Gray-Zone 1-Hop [0.32,0.56)',
+    sys1: { enabled: true, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      fullRepoTopRatio: 0.5,
+      fullRepoMinProb: 0.3,
+      enableFindRelevant: true,
+      enableGrayZoneVerify: true,
+      enableRecallAudit: false,
+      gateLowThreshold: 0.32,
+      gateHighThreshold: 0.56,
+    },
+  },
+  'V3-BASE': {
+    label: 'V3-Base: High-Recall Brain + PR Change Map + Full-Repo (No Sys1)',
+    sys1: { enabled: false, debias: false, useLora: false, enableTtt: false },
+    contextMode: 'full-repo',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      enableFindRelevant: false,
+      enableGrayZoneVerify: false,
+      enableRecallAudit: false,
+    },
+  },
+  'V3-FAST': {
+    label: 'V3-Fast: High-Recall + Calibrated karpo-4B + find_relevant (No TTT, Base Spec)',
+    sys1: {
+      enabled: true,
+      debias: false,
+      useLora: true,
+      enableTtt: false,
+      triageSkipThreshold: 0.55,
+      gateBugThreshold: 0.42,
+    },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+      fullRepoTopRatio: 0.5,
+      fullRepoMinProb: 0.3,
+      enableFindRelevant: true,
+      enableGrayZoneVerify: false,
+      enableRecallAudit: false,
+    },
+  },
+  'V3-COEVOLVED': {
+    label: 'V3-CoEvolved: High-Recall + Calibrated karpo-4B + Shared PR TTT + Frozen RSI Spec',
+    sys1: { enabled: true, debias: false, useLora: true, enableTtt: true },
+    contextMode: 'auto',
+    defaultSpec: DEFAULT_V3_HIGH_RECALL_SPEC,
+    orchestratorOptions: {
+      hunterMode: 'high-recall',
+      enablePrChangeMap: true,
+    },
+  },
 };
 
 function parseArg(flag: string): string | undefined {
@@ -116,30 +269,50 @@ export async function runMartianArm(options: {
   armId: ArmId;
   split: 'dev' | 'test';
   limit?: number;
+  martianLimit?: number;
+  cleanLimit?: number;
   includeClean?: boolean;
   spec?: DualSystemSpec;
   runId?: string;
   exportCalibrationPath?: string;
+  untruncated?: boolean;
   concurrency?: number;
   runtime?: OfficialCordisRuntime;
 }): Promise<AggregateMartianReport> {
+  const preset = ARM_PRESETS[options.armId];
   const {
     armId,
     split,
     limit,
+    martianLimit,
+    cleanLimit,
     includeClean = true,
-    spec = DEFAULT_DUAL_SYSTEM_SPEC,
+    spec = preset.defaultSpec ?? DEFAULT_DUAL_SYSTEM_SPEC,
     runId = `${split}-${armId.toLowerCase()}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`,
     exportCalibrationPath,
+    untruncated = false,
     concurrency = 10,
   } = options;
+  if (untruncated && split !== 'dev') {
+    throw new Error('ZERO-LEAKAGE VIOLATION: --untruncated is strictly forbidden on test split!');
+  }
 
-  const preset = ARM_PRESETS[armId];
   const dataset = JSON.parse(fs.readFileSync(DATASET_PATH, 'utf8')) as MartianSplitDataset;
+  const devPrIdSet = new Set(dataset.entries.filter((e) => e.split === 'dev').map((e) => e.id));
   let entries: MartianPrEntry[] = dataset.entries.filter(
     (e) => e.split === split && !e.diffMissing && e.diffFile && (includeClean || !e.isClean),
   );
-  if (limit && limit > 0) {
+  if (martianLimit !== undefined || cleanLimit !== undefined) {
+    const martian = entries.filter((e) => !e.isClean);
+    const clean = entries.filter((e) => e.isClean);
+    const pickedMartian = martianLimit !== undefined ? martian.slice(0, martianLimit) : martian;
+    const pickedClean = includeClean
+      ? cleanLimit !== undefined
+        ? clean.slice(0, cleanLimit)
+        : clean
+      : [];
+    entries = [...pickedMartian, ...pickedClean];
+  } else if (limit && limit > 0) {
     // Keep proportional mix when limited: prioritize martian PRs + at least 1 clean PR if limit >= 3
     const martian = entries.filter((e) => !e.isClean);
     const clean = entries.filter((e) => e.isClean);
@@ -204,19 +377,24 @@ export async function runMartianArm(options: {
       const diff = parseUnifiedDiff(diffText, entry.id);
 
       const effectiveSys1 =
-        exportCalibrationPath && split === 'dev'
+        (exportCalibrationPath || untruncated) && split === 'dev'
           ? { ...preset.sys1, gateBugThreshold: 0, triageSkipThreshold: 0.99 }
           : preset.sys1;
+      const effectiveSpec =
+        (exportCalibrationPath || untruncated) && split === 'dev'
+          ? { ...spec, maxFindingsPerPr: 50 }
+          : spec;
 
       const repoBarePath = entry.repoBarePath ? path.join(ROOT, entry.repoBarePath) : undefined;
       const reviewOut = await dualSystemOrchestrator.reviewPrDiff(diff, {
         prTitle: entry.prTitle,
-        spec,
+        spec: effectiveSpec,
         sys1Overrides: effectiveSys1,
         concurrency,
         repoBarePath: repoBarePath && fs.existsSync(repoBarePath) ? repoBarePath : undefined,
         prHeadRef: entry.prHeadRef,
         contextMode: preset.contextMode,
+        ...(preset.orchestratorOptions ?? {}),
       });
 
       const evalRes = await martianEvaluation.evaluatePr({
@@ -224,20 +402,28 @@ export async function runMartianArm(options: {
         findings: reviewOut.findings,
         allL1Candidates: reviewOut.l1VerifiedCandidates,
         brainTokens: reviewOut.brainTokens,
+        brainCalls: reviewOut.brainCalls,
+        localComputeMs: reviewOut.localComputeMs,
         durationMs: reviewOut.durationMs,
         wallDurationMs: reviewOut.wallDurationMs,
         externalWaitMs: reviewOut.externalWaitMs,
         triageSkippedFiles: reviewOut.triageSkippedFiles,
         totalFiles: reviewOut.totalFiles,
         tttMetrics: reviewOut.tttMetrics,
+        triageDecisions: reviewOut.triageDecisions,
         gateDecisions: reviewOut.gateDecisions,
         errors: reviewOut.errors,
       });
 
       prResults.push(evalRes);
 
-      // Export Dev-only calibration samples (strictly forbidden on test split!)
-      if (exportCalibrationPath && split === 'dev') {
+      // Export Dev-only calibration samples (ZERO-LEAKAGE HARD ASSERTION: strictly forbidden on test split!)
+      if (exportCalibrationPath) {
+        if (split !== 'dev' || entry.split !== 'dev' || !devPrIdSet.has(entry.id)) {
+          throw new Error(
+            `ZERO-LEAKAGE VIOLATION: refused to export calibration sample for non-Dev PR ${entry.id} (split=${entry.split})`,
+          );
+        }
         const prPrefix = buildPrSys1Prefix(entry.prTitle, diff);
         const tpFiles = new Set(
           evalRes.candidates.filter((c) => c.isTruePositive).map((c) => c.finding.file),
@@ -298,10 +484,17 @@ export async function runMartianArm(options: {
       const tag = entry.isClean
         ? `CLEAN(${evalRes.cleanPassed ? 'PASS/0FP' : `FAIL/${evalRes.dedupGroupCount}FP`})`
         : `TP=${evalRes.profileScores.core.tp} FP=${evalRes.profileScores.core.fp} FN=${evalRes.profileScores.core.fn}`;
+      const v3RoutesStr =
+        (reviewOut.findRelevantFiles ?? 0) > 0 ||
+        (reviewOut.recallAuditCheckedFiles ?? 0) > 0 ||
+        (reviewOut.grayZoneVerifiedCount ?? 0) > 0
+          ? ` | v3(find=${reviewOut.findRelevantFiles ?? 0}/${reviewOut.findRelevantSnippetsKept ?? 0}sn,p2=${reviewOut.recallAuditPass2Files ?? 0}/${reviewOut.recallAuditCheckedFiles ?? 0},gray1h=${reviewOut.grayZoneVerifiedCount ?? 0})`
+          : '';
       console.log(
         `  [${i + 1}/${entries.length}] ${entry.id} (${entry.language}) | ${tag} | ` +
+          `L1=${reviewOut.l1VerifiedCandidates.length}->out=${reviewOut.findings.length} | ` +
           `files=${evalRes.totalFiles - evalRes.triageSkippedFiles}/${evalRes.totalFiles}` +
-          `(repo=${reviewOut.fullRepoFiles},diff=${reviewOut.diffOnlyFiles}) | ` +
+          `(repo=${reviewOut.fullRepoFiles},diff=${reviewOut.diffOnlyFiles})${v3RoutesStr} | ` +
           `tokens=${evalRes.brainTokens} | net=${(evalRes.durationMs / 1000).toFixed(1)}s` +
           ((evalRes.externalWaitMs ?? 0) > 0
             ? `(wall=${((evalRes.wallDurationMs ?? evalRes.durationMs) / 1000).toFixed(1)}s,wait=${((evalRes.externalWaitMs ?? 0) / 1000).toFixed(1)}s)`
@@ -369,43 +562,289 @@ function printSummary(report: AggregateMartianReport, outPath: string): void {
       `Brier=${report.calibration.brierScore.toFixed(4)} | AUROC=${report.calibration.auroc?.toFixed(4) ?? 'N/A'}`,
   );
   console.log(
-    `  Efficiency     | AvgBrainTokens/PR=${Math.round(report.efficiency.avgBrainTokensPerPr)} | ` +
+    `  Efficiency     | AvgBrainTokens/PR=${Math.round(report.efficiency.avgBrainTokensPerPr)} ` +
+      `(Calls=${(report.efficiency.avgBrainCallsPerPr ?? 0).toFixed(1)}/PR) | ` +
       `TriageSkip=${pct(report.efficiency.triageSkipRate)} | ` +
-      `AvgNetLatency=${(report.efficiency.avgNetDurationMsPerPr / 1000).toFixed(1)}s ` +
-      `(Wall=${(report.efficiency.avgDurationMsPerPr / 1000).toFixed(1)}s, ExtWait=${(report.efficiency.avgExternalWaitMsPerPr / 1000).toFixed(1)}s)`,
+      `AvgNet=${(report.efficiency.avgNetDurationMsPerPr / 1000).toFixed(1)}s ` +
+      `(P50=${((report.efficiency.medianNetDurationMsPerPr ?? report.efficiency.avgNetDurationMsPerPr) / 1000).toFixed(1)}s, ` +
+      `Local=${((report.efficiency.avgLocalComputeMsPerPr ?? 0) / 1000).toFixed(2)}s, ` +
+      `Wall=${(report.efficiency.avgDurationMsPerPr / 1000).toFixed(1)}s, ` +
+      `ExtWait=${(report.efficiency.avgExternalWaitMsPerPr / 1000).toFixed(1)}s)`,
   );
   console.log(`  Report saved   | ${outPath}`);
   console.log('='.repeat(76) + '\n');
 }
 
+export async function runMartianInterleaved(options: {
+  arms: ArmId[];
+  split: 'dev' | 'test';
+  runPrefix: string;
+  specByArm?: Partial<Record<ArmId, DualSystemSpec>>;
+  limit?: number;
+  includeClean?: boolean;
+  concurrency?: number;
+}): Promise<Record<string, AggregateMartianReport>> {
+  const {
+    arms,
+    split,
+    runPrefix,
+    specByArm = {},
+    limit,
+    includeClean = true,
+    concurrency = 10,
+  } = options;
+
+  const dataset = JSON.parse(fs.readFileSync(DATASET_PATH, 'utf8')) as MartianSplitDataset;
+  let entries: MartianPrEntry[] = dataset.entries.filter(
+    (e) => e.split === split && !e.diffMissing && e.diffFile && (includeClean || !e.isClean),
+  );
+  if (limit && limit > 0) {
+    const martian = entries.filter((e) => !e.isClean);
+    const clean = entries.filter((e) => e.isClean);
+    if (includeClean && limit >= 3 && clean.length > 0) {
+      const nClean = Math.max(1, Math.min(clean.length, Math.floor(limit * 0.25)));
+      entries = [...martian.slice(0, limit - nClean), ...clean.slice(0, nClean)];
+    } else {
+      entries = entries.slice(0, limit);
+    }
+  }
+
+  const runtime = await startOfficialCordis();
+  const { dualSystemOrchestrator, martianEvaluation, sys1Decision } = runtime.services;
+
+  try {
+    const needsSys1 = arms.some((a) => ARM_PRESETS[a].sys1.enabled);
+    if (needsSys1 && sys1Decision) {
+      const h = await sys1Decision.health();
+      console.log(
+        `[benchmark] Sys1 ready: model=${h.model} device=${h.device} lora=${h.has_lora} vram=${h.vram_allocated_mb}MB`,
+      );
+      if (arms.some((a) => ARM_PRESETS[a].sys1.useLora) && !h.has_lora) {
+        throw new Error('FATAL: interleaved arm requests useLora=true but sys1-engine has has_lora=false!');
+      }
+    }
+
+    fs.mkdirSync(RUNS_DIR, { recursive: true });
+    const stateByArm = new Map<
+      ArmId,
+      {
+        runId: string;
+        progressPath: string;
+        spec: DualSystemSpec;
+        prResults: PrMartianEvaluation[];
+        completedIds: Set<string>;
+      }
+    >();
+
+    for (const armId of arms) {
+      const preset = ARM_PRESETS[armId];
+      const spec = specByArm[armId] ?? preset.defaultSpec ?? DEFAULT_DUAL_SYSTEM_SPEC;
+      const suffix = armId.toLowerCase().replace(/^v3-/, '');
+      const runId = `${runPrefix}-${suffix}`;
+      const progressPath = path.join(RUNS_DIR, `${runId}.json`);
+      const prResults: PrMartianEvaluation[] = [];
+      const completedIds = new Set<string>();
+      if (fs.existsSync(progressPath)) {
+        try {
+          const prev = JSON.parse(fs.readFileSync(progressPath, 'utf8')) as AggregateMartianReport;
+          if (Array.isArray(prev.prResults) && prev.armId === armId && prev.split === split) {
+            for (const item of prev.prResults) {
+              if (!item.errors?.length) {
+                prResults.push(item);
+                completedIds.add(item.prId);
+              }
+            }
+            if (completedIds.size > 0) {
+              console.log(
+                `[benchmark] Resuming ${runId} (${armId}): reusing ${completedIds.size}/${entries.length} completed PRs.`,
+              );
+            }
+          }
+        } catch {
+          // ignore corrupt checkpoint
+        }
+      }
+      stateByArm.set(armId, { runId, progressPath, spec, prResults, completedIds });
+    }
+
+    console.log(
+      `\n[benchmark] Starting PR-Interleaved Latin-Square Eval | arms=[${arms.join(', ')}] | split=${split} | PRs=${entries.length} | concurrency=${concurrency}`,
+    );
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const diffAbs = path.join(ROOT, entry.diffFile!);
+      const diffText = fs.readFileSync(diffAbs, 'utf8');
+      const diff = parseUnifiedDiff(diffText, entry.id);
+      const repoBarePath = entry.repoBarePath ? path.join(ROOT, entry.repoBarePath) : undefined;
+      const validRepoPath = repoBarePath && fs.existsSync(repoBarePath) ? repoBarePath : undefined;
+
+      // Rotate execution order per PR (Latin-square) to eliminate intra-PR order & gateway time drift
+      for (let j = 0; j < arms.length; j++) {
+        const armId = arms[(i + j) % arms.length];
+        const preset = ARM_PRESETS[armId];
+        const st = stateByArm.get(armId)!;
+        if (st.completedIds.has(entry.id)) continue;
+
+        const reviewOut = await dualSystemOrchestrator.reviewPrDiff(diff, {
+          prTitle: entry.prTitle,
+          spec: st.spec,
+          sys1Overrides: preset.sys1,
+          concurrency,
+          repoBarePath: validRepoPath,
+          prHeadRef: entry.prHeadRef,
+          contextMode: preset.contextMode,
+          ...(preset.orchestratorOptions ?? {}),
+        });
+
+        const evalRes = await martianEvaluation.evaluatePr({
+          entry,
+          findings: reviewOut.findings,
+          allL1Candidates: reviewOut.l1VerifiedCandidates,
+          brainTokens: reviewOut.brainTokens,
+          brainCalls: reviewOut.brainCalls,
+          localComputeMs: reviewOut.localComputeMs,
+          durationMs: reviewOut.durationMs,
+          wallDurationMs: reviewOut.wallDurationMs,
+          externalWaitMs: reviewOut.externalWaitMs,
+          triageSkippedFiles: reviewOut.triageSkippedFiles,
+          totalFiles: reviewOut.totalFiles,
+          tttMetrics: reviewOut.tttMetrics,
+          triageDecisions: reviewOut.triageDecisions,
+          gateDecisions: reviewOut.gateDecisions,
+          errors: reviewOut.errors,
+        });
+
+        st.prResults.push(evalRes);
+        st.completedIds.add(entry.id);
+
+        const tag = entry.isClean
+          ? `CLEAN(${evalRes.cleanPassed ? 'PASS/0FP' : `FAIL/${evalRes.dedupGroupCount}FP`})`
+          : `TP=${evalRes.profileScores.core.tp} FP=${evalRes.profileScores.core.fp} FN=${evalRes.profileScores.core.fn}`;
+        const v3RoutesStr =
+          (reviewOut.findRelevantFiles ?? 0) > 0 || (reviewOut.grayZoneVerifiedCount ?? 0) > 0
+            ? ` | v3(find=${reviewOut.findRelevantFiles ?? 0}/${reviewOut.findRelevantSnippetsKept ?? 0}sn,gray1h=${reviewOut.grayZoneVerifiedCount ?? 0})`
+            : '';
+        console.log(
+          `  [PR ${i + 1}/${entries.length}] [${armId.padEnd(12)}] ${entry.id} (${entry.language}) | ${tag} | ` +
+            `L1=${reviewOut.l1VerifiedCandidates.length}->out=${reviewOut.findings.length} | ` +
+            `files=${evalRes.totalFiles - evalRes.triageSkippedFiles}/${evalRes.totalFiles}` +
+            `(repo=${reviewOut.fullRepoFiles},diff=${reviewOut.diffOnlyFiles})${v3RoutesStr} | ` +
+            `tokens=${evalRes.brainTokens} | net=${(evalRes.durationMs / 1000).toFixed(1)}s` +
+            ((evalRes.externalWaitMs ?? 0) > 0
+              ? `(wall=${((evalRes.wallDurationMs ?? evalRes.durationMs) / 1000).toFixed(1)}s,wait=${((evalRes.externalWaitMs ?? 0) / 1000).toFixed(1)}s)`
+              : '') +
+            (evalRes.tttMetrics?.ran
+              ? ` | TTT(${evalRes.tttMetrics.steps_completed}st,drift=${evalRes.tttMetrics.param_drift_l2.toFixed(3)},${evalRes.tttMetrics.duration_ms.toFixed(0)}ms)`
+              : ''),
+        );
+
+        const interim = martianEvaluation.aggregate({
+          runId: st.runId,
+          armId,
+          armLabel: preset.label,
+          split,
+          specVersion: st.spec.version,
+          specJson: JSON.stringify(st.spec),
+          prResults: st.prResults,
+        });
+        fs.writeFileSync(st.progressPath, JSON.stringify(interim, null, 2), 'utf8');
+      }
+    }
+
+    const finalReports: Record<string, AggregateMartianReport> = {};
+    for (const armId of arms) {
+      const preset = ARM_PRESETS[armId];
+      const st = stateByArm.get(armId)!;
+      const report = martianEvaluation.aggregate({
+        runId: st.runId,
+        armId,
+        armLabel: preset.label,
+        split,
+        specVersion: st.spec.version,
+        specJson: JSON.stringify(st.spec),
+        prResults: st.prResults,
+      });
+      fs.writeFileSync(st.progressPath, JSON.stringify(report, null, 2), 'utf8');
+      printSummary(report, st.progressPath);
+      finalReports[armId] = report;
+    }
+    return finalReports;
+  } finally {
+    await runtime.stop();
+  }
+}
+
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isCli) {
-  const armId = ((parseArg('--arm') ?? 'E0').toUpperCase()) as ArmId;
-  if (!(armId in ARM_PRESETS)) {
-    throw new Error(`Unknown --arm ${armId}. Valid: ${Object.keys(ARM_PRESETS).join(', ')}`);
-  }
+  const interleavedArg = parseArg('--interleaved');
   const split = (parseArg('--split') ?? 'dev') as 'dev' | 'test';
   const limit = parseArg('--limit') ? Number.parseInt(parseArg('--limit')!, 10) : undefined;
-  const specPath = parseArg('--spec');
-  const spec = specPath
-    ? (JSON.parse(fs.readFileSync(specPath, 'utf8')) as DualSystemSpec)
-    : DEFAULT_DUAL_SYSTEM_SPEC;
-  const exportCalibrationPath = parseArg('--export-calibration');
-  const runId = parseArg('--run-id');
   const includeClean = !hasFlag('--no-clean');
   const concurrency = parseArg('--concurrency') ? Number.parseInt(parseArg('--concurrency')!, 10) : 10;
 
-  runMartianArm({
-    armId,
-    split,
-    limit,
-    includeClean,
-    spec,
-    runId,
-    exportCalibrationPath,
-    concurrency,
-  }).catch((err) => {
-    console.error('[benchmark] Fatal error:', err);
-    process.exit(1);
-  });
+  if (interleavedArg) {
+    const arms = interleavedArg
+      .split(',')
+      .map((s) => s.trim().toUpperCase() as ArmId)
+      .filter(Boolean);
+    for (const a of arms) {
+      if (!(a in ARM_PRESETS)) {
+        throw new Error(`Unknown arm ${a} in --interleaved. Valid: ${Object.keys(ARM_PRESETS).join(', ')}`);
+      }
+    }
+    const runPrefix = parseArg('--run-prefix') ?? `${split}-v3`;
+    const coevolvedSpecPath = parseArg('--coevolved-spec') ?? parseArg('--spec');
+    const specByArm: Partial<Record<ArmId, DualSystemSpec>> = {};
+    if (coevolvedSpecPath) {
+      specByArm['V3-COEVOLVED'] = JSON.parse(fs.readFileSync(coevolvedSpecPath, 'utf8')) as DualSystemSpec;
+    }
+    runMartianInterleaved({
+      arms,
+      split,
+      runPrefix,
+      specByArm,
+      limit,
+      includeClean,
+      concurrency,
+    }).catch((err) => {
+      console.error('[benchmark] Fatal error:', err);
+      process.exit(1);
+    });
+  } else {
+    const armId = ((parseArg('--arm') ?? 'E0').toUpperCase()) as ArmId;
+    if (!(armId in ARM_PRESETS)) {
+      throw new Error(`Unknown --arm ${armId}. Valid: ${Object.keys(ARM_PRESETS).join(', ')}`);
+    }
+    const martianLimit = parseArg('--martian-limit')
+      ? Number.parseInt(parseArg('--martian-limit')!, 10)
+      : undefined;
+    const cleanLimit = parseArg('--clean-limit')
+      ? Number.parseInt(parseArg('--clean-limit')!, 10)
+      : undefined;
+    const specPath = parseArg('--spec');
+    const spec = specPath
+      ? (JSON.parse(fs.readFileSync(specPath, 'utf8')) as DualSystemSpec)
+      : (ARM_PRESETS[armId].defaultSpec ?? DEFAULT_DUAL_SYSTEM_SPEC);
+    const exportCalibrationPath = parseArg('--export-calibration');
+    const untruncated = hasFlag('--untruncated');
+    const runId = parseArg('--run-id');
+
+    runMartianArm({
+      armId,
+      split,
+      limit,
+      martianLimit,
+      cleanLimit,
+      includeClean,
+      spec,
+      runId,
+      exportCalibrationPath,
+      untruncated,
+      concurrency,
+    }).catch((err) => {
+      console.error('[benchmark] Fatal error:', err);
+      process.exit(1);
+    });
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSourceDocument, snippet } from '../src/context/document.js';
-import { verifyFinding } from '../src/plugins/services/evidence-verifier.js';
+import { RELAXED_VERIFY_OPTIONS, verifyFinding } from '../src/plugins/services/evidence-verifier.js';
 import { FindingCategory, type ReviewFinding } from '../src/types/index.js';
 import type { RejectionReason } from '../src/types/workflow.js';
 
@@ -109,5 +109,119 @@ describe('evidence verification gates', () => {
     context.filePath = 'D:/repo/src/main.ts';
     expect(verifyFinding(context, candidate({ line: 1, file: context.filePath })).status).toBe('verified');
     expect(verifyFinding(context, candidate({ line: 1 })).status).toBe('verified');
+  });
+
+  describe('moderate dual-system verification (RELAXED_VERIFY_OPTIONS)', () => {
+    const multiLineSource = () => ({
+      ...createSourceDocument(
+        'src/service.ts',
+        [
+          'export function processOrder(user: User | null, items: Item[]) {', // 1
+          '  const count = items.length;', // 2
+          '  const subtotal = computeSubtotal(items);', // 3
+          '  const discount = subtotal * 0.1;', // 4
+          '  const total = subtotal - discount;', // 5
+          '  return user.charge(total);', // 6 (deletion anchor: null guard deleted right above)
+          '  // line 7', // 7
+          '  // line 8', // 8
+          '  const ok = count > 0;', // 9
+          '  const extra = ok ? total : 0;', // 10
+          '  const farLine = extra + 1;', // 11
+          '}', // 12
+        ].join('\n'),
+      ),
+      changedLines: [4],
+      deletionAnchorLines: [6],
+    });
+
+    it('accepts findings anchored to deleted guard lines and adjacent ±3 lines', () => {
+      const ctx = multiLineSource();
+      // Deleted-guard defect on line 6 (exact deletionAnchor)
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 6, code: 'return user.charge(total);' }),
+          RELAXED_VERIFY_OPTIONS,
+        ).status,
+      ).toBe('verified');
+
+      // Adjacent cross-line defect within ±3 of changedLine 4 (line 2 -> distance 2)
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 2, code: 'const count = items.length;' }),
+          RELAXED_VERIFY_OPTIONS,
+        ).status,
+      ).toBe('verified');
+
+      // Verbatim code shifted by ±2 lines from reported line (anti-off-by-N)
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 5, code: 'const discount = subtotal * 0.1;' }),
+          RELAXED_VERIFY_OPTIONS,
+        ).status,
+      ).toBe('verified');
+
+      // Multi-line span overlapping changedLine 4 even though startLine is 2
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({
+            file: 'src/service.ts',
+            line: 2,
+            endLine: 4,
+            code: 'const subtotal = computeSubtotal(items);',
+          }),
+          RELAXED_VERIFY_OPTIONS,
+        ).status,
+      ).toBe('verified');
+    });
+
+    it('still strictly rejects hallucinated code, dependency code, and findings >3 lines from edits', () => {
+      const ctx = multiLineSource();
+      ctx.snippets.push(
+        snippet('src/dep.ts', 'const depSecret = 123;', { side: 'head', revision: 'head' }, 'dependency', {
+          code: 'related',
+          detail: 'Dep',
+        })!,
+      );
+
+      // Fabricated code MUST be rejected
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const invented = user.hack();' }),
+          RELAXED_VERIFY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'evidence-not-found' });
+
+      // Code from dependency file MUST be rejected
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const depSecret = 123;' }),
+          RELAXED_VERIFY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'evidence-not-found' });
+
+      // Verbatim code >3 lines away from reported line (line 4 reporting line 11 code -> distance 7) MUST be rejected
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 4, code: 'const farLine = extra + 1;' }),
+          RELAXED_VERIFY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'evidence-not-found' });
+
+      // Finding >3 lines away from both changedLines(4) and deletionAnchorLines(6) (line 11 -> distance 5) MUST be rejected
+      expect(
+        verifyFinding(
+          ctx,
+          candidate({ file: 'src/service.ts', line: 11, code: 'const farLine = extra + 1;' }),
+          RELAXED_VERIFY_OPTIONS,
+        ),
+      ).toMatchObject({ status: 'rejected', reason: 'line-not-changed' });
+    });
   });
 });

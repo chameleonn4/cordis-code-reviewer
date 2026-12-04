@@ -23,6 +23,7 @@ import type {
   PrMartianEvaluation,
   Sys1GateDecision,
   Sys1TTTMetrics,
+  Sys1TriageDecision,
 } from '../../types/dual-system.js';
 import type { LLMService } from './llm.js';
 import type {} from './judge-llm.js';
@@ -172,6 +173,14 @@ export function computeCalibrationMetrics(
   };
 }
 
+export function findingFingerprint(
+  finding: Pick<ReviewFinding, 'file' | 'line' | 'startLine' | 'message'>,
+): string {
+  const line = finding.startLine ?? finding.line ?? 0;
+  const normalizedMessage = (finding.message ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return `${finding.file}:${line}:${normalizedMessage}`;
+}
+
 function formatCandidateText(finding: ReviewFinding): string {
   const parts = [
     `[${finding.file}:${finding.line ?? finding.startLine ?? '?'}] (${finding.severity}/${finding.type}) ${finding.message}`,
@@ -238,12 +247,15 @@ export class MartianEvaluationService extends Service {
     findings: ReviewFinding[];
     allL1Candidates?: ReviewFinding[];
     brainTokens: number;
+    brainCalls?: number;
+    localComputeMs?: number;
     durationMs: number;
     wallDurationMs?: number;
     externalWaitMs?: number;
     triageSkippedFiles: number;
     totalFiles: number;
     tttMetrics?: Sys1TTTMetrics;
+    triageDecisions?: Sys1TriageDecision[];
     gateDecisions?: Sys1GateDecision[];
     errors?: string[];
   }): Promise<PrMartianEvaluation> {
@@ -252,12 +264,15 @@ export class MartianEvaluationService extends Service {
       findings,
       allL1Candidates,
       brainTokens,
+      brainCalls,
+      localComputeMs,
       durationMs,
       wallDurationMs = durationMs,
       externalWaitMs = 0,
       triageSkippedFiles,
       totalFiles,
       tttMetrics,
+      triageDecisions,
       gateDecisions = [],
       errors = [],
     } = params;
@@ -273,6 +288,7 @@ export class MartianEvaluationService extends Service {
     const candidateToGroup = new Map<number, number>();
     groups.forEach((g, gIdx) => g.forEach((cIdx) => candidateToGroup.set(cIdx, gIdx)));
     const acceptedFindingIds = new Set(findings.map((f) => f.id));
+    const acceptedFingerprints = new Set(findings.map((f) => findingFingerprint(f)));
 
     // Step 2: Clean PR needs zero judge matching (every unique group is an objective FP!)
     if (entry.isClean || entry.goldenComments.length === 0) {
@@ -292,13 +308,17 @@ export class MartianEvaluationService extends Service {
       });
       const calibrationSource = allL1Candidates && allL1Candidates.length > 0 ? allL1Candidates : findings;
       const calibrationSamples: CalibrationSampleRecord[] = [];
+      const seenCleanFingerprints = new Set<string>();
       for (const f of calibrationSource) {
         const p = f.metadata?.sys1RealBugProbability as number | undefined;
         if (typeof p === 'number' && Number.isFinite(p)) {
+          const fp = findingFingerprint(f);
+          if (seenCleanFingerprints.has(fp)) continue;
+          seenCleanFingerprints.add(fp);
           calibrationSamples.push({
             prob: p,
             label: 0,
-            accepted: acceptedFindingIds.has(f.id),
+            accepted: acceptedFindingIds.has(f.id) || acceptedFingerprints.has(fp),
             filePath: f.file,
           });
         }
@@ -325,6 +345,8 @@ export class MartianEvaluationService extends Service {
         },
         cleanPassed: uniqueFp === 0,
         brainTokens,
+        brainCalls,
+        localComputeMs,
         judgeTokens,
         durationMs,
         wallDurationMs,
@@ -332,6 +354,7 @@ export class MartianEvaluationService extends Service {
         triageSkippedFiles,
         totalFiles,
         tttMetrics,
+        triageDecisions,
         gateDecisions,
         errors: evalErrors,
       };
@@ -432,9 +455,19 @@ export class MartianEvaluationService extends Service {
     const missedGoldenComments = entry.goldenComments.filter((g) => !goldenMatchedBy.has(g.id));
 
     // Step 4: Un-truncated calibration samples across ALL L1-verified candidates (accepted + L2-rejected)
+    // Deduplicated by stable fingerprint (file:line:normalizedMessage) so ReviewAggregator ID rewrites never double-count.
     const calibrationSamples: CalibrationSampleRecord[] = [];
+    const seenAcceptedCalFingerprints = new Set<string>();
     for (const c of candidates) {
-      if (typeof c.sys1Probability === 'number' && Number.isFinite(c.sys1Probability) && !c.isMatchedExcluded) {
+      const fp = findingFingerprint(c.finding);
+      acceptedFingerprints.add(fp);
+      if (
+        typeof c.sys1Probability === 'number' &&
+        Number.isFinite(c.sys1Probability) &&
+        !c.isMatchedExcluded &&
+        !seenAcceptedCalFingerprints.has(fp)
+      ) {
+        seenAcceptedCalFingerprints.add(fp);
         calibrationSamples.push({
           prob: c.sys1Probability,
           label: c.isTruePositive ? 1 : 0,
@@ -443,10 +476,16 @@ export class MartianEvaluationService extends Service {
         });
       }
     }
+    const seenRejectedFingerprints = new Set<string>();
     const rejectedCandidates = (allL1Candidates ?? []).filter((f) => {
-      if (acceptedFindingIds.has(f.id)) return false;
+      const fp = findingFingerprint(f);
+      if (acceptedFindingIds.has(f.id) || acceptedFingerprints.has(fp) || seenRejectedFingerprints.has(fp)) {
+        return false;
+      }
       const p = f.metadata?.sys1RealBugProbability as number | undefined;
-      return typeof p === 'number' && Number.isFinite(p);
+      if (typeof p !== 'number' || !Number.isFinite(p)) return false;
+      seenRejectedFingerprints.add(fp);
+      return true;
     });
     if (rejectedCandidates.length > 0) {
       const { groups: rejGroups, judgeTokens: rejDedupTokens } = await this.deduplicateCandidates(rejectedCandidates);
@@ -516,6 +555,8 @@ export class MartianEvaluationService extends Service {
       profileScores,
       cleanPassed: true,
       brainTokens,
+      brainCalls,
+      localComputeMs,
       judgeTokens,
       durationMs,
       wallDurationMs,
@@ -523,6 +564,7 @@ export class MartianEvaluationService extends Service {
       triageSkippedFiles,
       totalFiles,
       tttMetrics,
+      triageDecisions,
       gateDecisions,
       errors: evalErrors,
     };
@@ -588,8 +630,17 @@ export class MartianEvaluationService extends Service {
     }
 
     const totalBrainTokens = prResults.reduce((s, r) => s + r.brainTokens, 0);
+    const totalBrainCalls = prResults.reduce((s, r) => s + (r.brainCalls ?? 0), 0);
+    const totalLocalComputeMs = prResults.reduce((s, r) => s + (r.localComputeMs ?? 0), 0);
     const totalJudgeTokens = prResults.reduce((s, r) => s + r.judgeTokens, 0);
     const totalNetDurationMs = prResults.reduce((s, r) => s + r.durationMs, 0);
+    const sortedNetMs = prResults.map((r) => r.durationMs).sort((a, b) => a - b);
+    const medianNetDurationMsPerPr =
+      sortedNetMs.length === 0
+        ? 0
+        : sortedNetMs.length % 2 === 1
+          ? sortedNetMs[Math.floor(sortedNetMs.length / 2)]
+          : (sortedNetMs[sortedNetMs.length / 2 - 1] + sortedNetMs[sortedNetMs.length / 2]) / 2;
     const totalWallDurationMs = prResults.reduce((s, r) => s + (r.wallDurationMs ?? r.durationMs), 0);
     const totalExternalWaitMs = prResults.reduce((s, r) => s + (r.externalWaitMs ?? 0), 0);
     const totalFiles = prResults.reduce((s, r) => s + r.totalFiles, 0);
@@ -624,8 +675,11 @@ export class MartianEvaluationService extends Service {
       efficiency: {
         totalBrainTokens,
         avgBrainTokensPerPr: prResults.length > 0 ? totalBrainTokens / prResults.length : 0,
+        avgBrainCallsPerPr: prResults.length > 0 ? totalBrainCalls / prResults.length : 0,
+        avgLocalComputeMsPerPr: prResults.length > 0 ? totalLocalComputeMs / prResults.length : 0,
         totalJudgeTokens,
         avgNetDurationMsPerPr: prResults.length > 0 ? totalNetDurationMs / prResults.length : 0,
+        medianNetDurationMsPerPr,
         avgDurationMsPerPr: prResults.length > 0 ? totalWallDurationMs / prResults.length : 0,
         avgExternalWaitMsPerPr: prResults.length > 0 ? totalExternalWaitMs / prResults.length : 0,
         totalFiles,
