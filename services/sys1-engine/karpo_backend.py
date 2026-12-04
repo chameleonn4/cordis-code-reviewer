@@ -156,7 +156,7 @@ class KarpoSys1Engine:
             if os.path.isfile(temp_path):
                 with open(temp_path, "r", encoding="utf-8") as tf:
                     temp_cfg = json.load(tf)
-                self.temp_triage = max(0.25, float(temp_cfg.get("triage", 1.0)))
+                self.temp_triage = max(0.25, float(temp_cfg.get("triage", temp_cfg.get("temperature", 1.0))))
                 self.temp_gate = max(0.25, float(temp_cfg.get("gate", 1.0)))
                 print(
                     f"[sys1-karpo] Loaded post-hoc calibration temperatures from {temp_path}: "

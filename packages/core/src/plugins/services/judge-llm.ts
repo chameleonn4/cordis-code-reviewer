@@ -8,6 +8,7 @@
  */
 
 import { Context, Service } from 'cordis';
+import process from 'node:process';
 import { LLMService, type LLMConfig } from './llm.js';
 
 declare module 'cordis' {
@@ -22,9 +23,11 @@ export class JudgeLLMService extends Service<LLMConfig> {
   private _isolatedCtx?: Context;
 
   constructor(ctx: Context, config: LLMConfig = {}) {
+    const envProvider = process.env.JUDGE_LLM_PROVIDER?.trim() as LLMConfig['provider'] | undefined;
     super(ctx, {
       provider: 'bcilabpro',
       ...config,
+      ...(envProvider ? { provider: envProvider } : {}),
     });
   }
 

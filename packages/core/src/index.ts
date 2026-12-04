@@ -11,8 +11,9 @@ export {
 } from './plugins/services/evidence-verifier.js';
 
 // Cordis plugins: model providers and dual-system runtime services.
-export { LLMService, type LLMConfig, type LLMProvider } from './plugins/services/llm.js';
+export { LLMService, type LLMConfig, type LLMProvider, type LLMReasoningEffort } from './plugins/services/llm.js';
 export { JudgeLLMService } from './plugins/services/judge-llm.js';
+export { CriticLLMService } from './plugins/services/critic-llm.js';
 export { Sys1DecisionService, type Sys1DecisionConfig, type Sys1HealthStatus } from './plugins/services/sys1-decision.js';
 export {
   DualSystemOrchestratorService,
@@ -34,17 +35,27 @@ export {
   RsiEvolverService,
   DEFAULT_DUAL_SYSTEM_SPEC,
   DEFAULT_V3_HIGH_RECALL_SPEC,
+  DEFAULT_V4_HIGH_RECALL_SPEC,
   diagnoseDevReport,
   shouldPromoteCandidate,
 } from './plugins/services/rsi-evolver.js';
 export {
+  ReviewCriticService,
+  SKEPTICAL_CRITIC_SYSTEM_PROMPT,
+  type ReviewCriticOptions,
+  type ReviewCriticOutput,
+} from './plugins/services/review-critic.js';
+export {
   RepoContextRetrieverService,
   extractDiffSymbols,
   extractImportSpecifiers,
+  extractBaseTypeSpecifiers,
   resolveImportedFiles,
   splitCodeIdentifiers,
   rankCandidatesBM25,
   buildPrChangeMap,
+  buildHolisticPrSiblingContext,
+  buildFileOutlineSnippet,
   extractFindingSymbols,
 } from './plugins/services/repo-context-retriever.js';
 export {
@@ -69,5 +80,4 @@ export {
   ReviewBrainAgent,
   DEFAULT_BRAIN_SYSTEM_PROMPT,
   HIGH_RECALL_BRAIN_SYSTEM_PROMPT,
-  PASS2_HUNTER_SYSTEM_PROMPT,
 } from './plugins/agents/review-brain-agent.js';

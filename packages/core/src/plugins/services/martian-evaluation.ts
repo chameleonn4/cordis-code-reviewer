@@ -303,14 +303,18 @@ export class MartianEvaluationService extends Service {
           matchedGoldenIds: [],
           isTruePositive: false,
           isMatchedExcluded: false,
-          sys1Probability: f.metadata?.sys1RealBugProbability as number | undefined,
+          sys1Probability:
+            (f.metadata?.criticConfidence as number | undefined) ??
+            (f.metadata?.sys1RealBugProbability as number | undefined),
         };
       });
       const calibrationSource = allL1Candidates && allL1Candidates.length > 0 ? allL1Candidates : findings;
       const calibrationSamples: CalibrationSampleRecord[] = [];
       const seenCleanFingerprints = new Set<string>();
       for (const f of calibrationSource) {
-        const p = f.metadata?.sys1RealBugProbability as number | undefined;
+        const p =
+          (f.metadata?.criticConfidence as number | undefined) ??
+          (f.metadata?.sys1RealBugProbability as number | undefined);
         if (typeof p === 'number' && Number.isFinite(p)) {
           const fp = findingFingerprint(f);
           if (seenCleanFingerprints.has(fp)) continue;
@@ -447,7 +451,9 @@ export class MartianEvaluationService extends Service {
         matchedGoldenIds: matchedIds,
         isTruePositive: hitsCore,
         isMatchedExcluded: matchedIds.length > 0 && !hitsCore,
-        sys1Probability: f.metadata?.sys1RealBugProbability as number | undefined,
+        sys1Probability:
+          (f.metadata?.criticConfidence as number | undefined) ??
+          (f.metadata?.sys1RealBugProbability as number | undefined),
       };
     });
 
@@ -482,7 +488,9 @@ export class MartianEvaluationService extends Service {
       if (acceptedFindingIds.has(f.id) || acceptedFingerprints.has(fp) || seenRejectedFingerprints.has(fp)) {
         return false;
       }
-      const p = f.metadata?.sys1RealBugProbability as number | undefined;
+      const p =
+        (f.metadata?.criticConfidence as number | undefined) ??
+        (f.metadata?.sys1RealBugProbability as number | undefined);
       if (typeof p !== 'number' || !Number.isFinite(p)) return false;
       seenRejectedFingerprints.add(fp);
       return true;
@@ -529,7 +537,9 @@ export class MartianEvaluationService extends Service {
         const isMatchedExcluded = matchedIds.length > 0 && !hitsCore;
         if (!isMatchedExcluded) {
           calibrationSamples.push({
-            prob: f.metadata!.sys1RealBugProbability as number,
+            prob:
+              (f.metadata?.criticConfidence as number | undefined) ??
+              (f.metadata!.sys1RealBugProbability as number),
             label: hitsCore ? 1 : 0,
             accepted: false,
             filePath: f.file,

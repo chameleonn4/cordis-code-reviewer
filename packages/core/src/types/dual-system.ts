@@ -151,11 +151,12 @@ export interface DualSystemSpec {
   maxFindingsPerPr: number;
   /** Hard cap on findings emitted per file (ignored in prompt when hunterMode === 'high-recall') */
   maxFindingsPerFile: number;
-  /** Optional feature flags for V3 Agnes routes */
+  /** Optional feature flags for V3/V4 retrieval routes */
   enableFindRelevant?: boolean;
-  enableRecallAudit?: boolean;
-  enableGrayZoneVerify?: boolean;
-  recallAuditThreshold?: number;
+  /** V4 PR-level Critic thresholds (calibrated on Dev 5-Fold CV for Day-N) */
+  criticConfirmThreshold?: number;
+  criticWarningThreshold?: number;
+  criticWatchlistThreshold?: number;
 }
 
 export interface ExperimentArmConfig {
@@ -301,4 +302,28 @@ export interface RsiIterationRecord {
   devCleanSpecificity: number;
   rationale: string;
   specPath: string;
+}
+
+export type CriticVerdict = 'confirm' | 'reject' | 'duplicate';
+export type CriticTier = 'inline' | 'watchlist' | 'rejected';
+
+export interface CriticDecision {
+  findingId: string;
+  filePath: string;
+  line: number;
+  verdict: CriticVerdict;
+  confidence: number;
+  reason: string;
+  triggerPath?: string;
+  mergedIntoId?: string;
+  tier: CriticTier;
+  thresholdApplied: number;
+}
+
+export interface PrRiskNavigation {
+  totalChangedFiles: number;
+  activeFiles: string[];
+  highRiskModules: Array<{ path: string; additions: number; deletions: number }>;
+  skippedFiles: string[];
+  crossFileSummary: string;
 }

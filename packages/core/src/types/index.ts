@@ -87,6 +87,7 @@ export interface LLMRequest {
   temperature?: number;
   maxTokens?: number;
   stream?: boolean;
+  reasoningEffort?: 'low' | 'medium' | 'high';
   responseFormat?: { type: 'json_object' };
 }
 

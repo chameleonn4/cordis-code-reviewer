@@ -71,8 +71,28 @@ export const DEFAULT_V3_HIGH_RECALL_SPEC: DualSystemSpec = {
   maxFindingsPerPr: 15,
   maxFindingsPerFile: 50,
   enableFindRelevant: true,
-  enableGrayZoneVerify: true,
-  enableRecallAudit: false,
+};
+
+export const V4_HIGH_RECALL_BRAIN_SYSTEM_PROMPT = HIGH_RECALL_BRAIN_SYSTEM_PROMPT.replace(
+  '4. Do NOT report pure style/formatting/naming nits or vague guesses without a concrete code mechanism. Only return {"findings":[]} after checking every changed hunk and confirming no concrete defect exists.',
+  '4. Do NOT report pure formatting/naming/whitespace nits or vague guesses without a concrete code mechanism. However, DO report real CSS/SCSS layout conflicts, invalid vendor prefixes, broken selector/attribute bounds, and UI rendering bugs. Only return {"findings":[]} after checking every changed hunk and confirming no concrete defect exists.',
+);
+
+export const DEFAULT_V4_HIGH_RECALL_SPEC: DualSystemSpec = {
+  ...DEFAULT_V3_HIGH_RECALL_SPEC,
+  version: 'spec-v4-high-recall-base',
+  rationale: 'V4 high-recall hunter with tightened context ordering, CSS/SCSS layout checks, duplicate-definition checks, and base-contract hints.',
+  brainSystemPrompt: V4_HIGH_RECALL_BRAIN_SYSTEM_PROMPT,
+  defectFocusHints: [
+    ...DEFAULT_V3_HIGH_RECALL_SPEC.defectFocusHints,
+    'Check for duplicate method/function/key definitions within the same class, module, or object that silently shadow or overwrite an earlier signature.',
+    'Check CSS/SCSS and frontend UI changes for layout conflicts (e.g., mixing float with flexbox), invalid/non-existent browser vendor prefixes, 0-based vs 1-based property bounds, and missing required framework list keys (e.g., React key prop).',
+    'Check inherited base classes/interfaces and framework contracts for return-type mismatches, wrong serializer/validator field keys, and stale file handles/cached sizes after external CLI modifications.',
+    'Check write/create vs lookup/delete/cleanup contract symmetry: ensure resource names, owners, types, and feature-flag guards match across creation, query, and cleanup paths.',
+    'Check side-effect ordering and rollback: verify caches, analytics/metrics, or state mutations do not run before validation, feature-flag checks, or persistence succeeds.',
+    'Check caller/callee argument or prop completeness after refactoring so omitted fields are not still required by downstream components or helpers.',
+    'Check non-interactive auth/token paths (API keys, service tokens where user/member may be null) for missing null guards, and check async-to-sync or soft-fail-to-hard-fail changes for availability regressions.',
+  ],
 };
 
 export interface RsiDiagnosisSummary {
@@ -83,49 +103,165 @@ export interface RsiDiagnosisSummary {
   cleanSpecificity: number;
   cleanFpCount: number;
   triageSkipRate: number;
-  topFalsePositives: Array<{ prId: string; file: string; message: string; sys1Prob?: number }>;
-  topCleanFalsePositives: Array<{ prId: string; file: string; message: string; sys1Prob?: number }>;
-  topMissedGoldens: Array<{ prId: string; repo: string; severity: string; category: string; comment: string }>;
+  totalFalsePositives: number;
+  totalMissedGoldens: number;
+  fpByRepo: Record<string, number>;
+  fnByRepo: Record<string, number>;
+  fnByCategory: Record<string, number>;
+  missedAttribution: { triageSkipped: number; brainMissed: number; unknown: number };
+  topFalsePositives: Array<{ prId: string; repo: string; file: string; severity: string; message: string; sys1Prob?: number }>;
+  topCleanFalsePositives: Array<{ prId: string; repo: string; file: string; severity: string; message: string; sys1Prob?: number }>;
+  topMissedGoldens: Array<{
+    prId: string;
+    repo: string;
+    severity: string;
+    category: string;
+    cause: 'triage_skipped' | 'brain_missed' | 'unknown';
+    file?: string;
+    comment: string;
+  }>;
+}
+
+const RSI_CORE_CATEGORIES = new Set([
+  'bug', 'security', 'performance', 'logic', 'error_handling',
+  'concurrency', 'data_integrity', 'api_contract', 'edge_case',
+]);
+
+function roundRobinByRepo<T>(buckets: Map<string, T[]>, limit: number): T[] {
+  const result: T[] = [];
+  const repos = [...buckets.keys()].sort();
+  let round = 0;
+  while (result.length < limit) {
+    let added = false;
+    for (const repo of repos) {
+      const list = buckets.get(repo)!;
+      if (round < list.length) {
+        result.push(list[round]);
+        added = true;
+        if (result.length >= limit) break;
+      }
+    }
+    if (!added) break;
+    round++;
+  }
+  return result;
+}
+
+function severityScore(sev: string | undefined): number {
+  switch ((sev ?? '').toLowerCase()) {
+    case 'critical': return 4;
+    case 'high':
+    case 'error': return 3;
+    case 'medium':
+    case 'warning': return 2;
+    case 'low':
+    case 'info': return 1;
+    default: return 0;
+  }
 }
 
 export function diagnoseDevReport(report: AggregateMartianReport): RsiDiagnosisSummary {
-  const topFalsePositives: RsiDiagnosisSummary['topFalsePositives'] = [];
-  const topCleanFalsePositives: RsiDiagnosisSummary['topCleanFalsePositives'] = [];
-  const topMissedGoldens: RsiDiagnosisSummary['topMissedGoldens'] = [];
+  const fpBuckets = new Map<string, RsiDiagnosisSummary['topFalsePositives']>();
+  const cleanFpBuckets = new Map<string, RsiDiagnosisSummary['topCleanFalsePositives']>();
+  const fnBuckets = new Map<string, RsiDiagnosisSummary['topMissedGoldens']>();
+  const fpByRepo: Record<string, number> = {};
+  const fnByRepo: Record<string, number> = {};
+  const fnByCategory: Record<string, number> = {};
+  const missedAttribution = { triageSkipped: 0, brainMissed: 0, unknown: 0 };
+  let totalFalsePositives = 0;
+  let totalMissedGoldens = 0;
 
   for (const pr of report.prResults) {
+    const repo = pr.repo || 'unknown';
     if (pr.isClean) {
       for (const c of pr.candidates) {
         if (c.isGroupRepresentative) {
-          topCleanFalsePositives.push({
+          const list = cleanFpBuckets.get(repo) ?? [];
+          list.push({
             prId: pr.prId,
+            repo,
             file: c.finding.file,
+            severity: c.finding.severity,
             message: c.finding.message,
-            sys1Prob: c.sys1Probability,
+            sys1Prob: c.sys1Probability ?? (c.finding.metadata?.criticConfidence as number | undefined),
           });
+          cleanFpBuckets.set(repo, list);
         }
       }
     } else {
       for (const c of pr.candidates) {
         if (c.isGroupRepresentative && !c.isTruePositive && !c.isMatchedExcluded) {
-          topFalsePositives.push({
+          totalFalsePositives++;
+          fpByRepo[repo] = (fpByRepo[repo] ?? 0) + 1;
+          const list = fpBuckets.get(repo) ?? [];
+          list.push({
             prId: pr.prId,
+            repo,
             file: c.finding.file,
+            severity: c.finding.severity,
             message: c.finding.message,
-            sys1Prob: c.sys1Probability,
+            sys1Prob: c.sys1Probability ?? (c.finding.metadata?.criticConfidence as number | undefined),
           });
+          fpBuckets.set(repo, list);
         }
       }
+
+      const skippedFiles = (pr.triageDecisions ?? [])
+        .filter((d) => d.riskTier === 'skip')
+        .map((d) => d.filePath);
+
       for (const missed of pr.missedGoldenComments) {
-        topMissedGoldens.push({
+        totalMissedGoldens++;
+        fnByRepo[repo] = (fnByRepo[repo] ?? 0) + 1;
+        const cat = (missed.category || 'unknown').toLowerCase();
+        fnByCategory[cat] = (fnByCategory[cat] ?? 0) + 1;
+
+        const commentLower = (missed.comment ?? '').toLowerCase();
+        const matchedSkippedFile = skippedFiles.find((fp) => {
+          const base = fp.split('/').pop()?.toLowerCase() ?? '';
+          return commentLower.includes(fp.toLowerCase()) || (base.length >= 6 && commentLower.includes(base));
+        });
+        let cause: 'triage_skipped' | 'brain_missed' | 'unknown' = 'unknown';
+        if (matchedSkippedFile) {
+          cause = 'triage_skipped';
+          missedAttribution.triageSkipped++;
+        } else if ((pr.triageDecisions?.length ?? 0) > 0 || pr.totalFiles > 0) {
+          cause = 'brain_missed';
+          missedAttribution.brainMissed++;
+        } else {
+          missedAttribution.unknown++;
+        }
+
+        const list = fnBuckets.get(repo) ?? [];
+        list.push({
           prId: pr.prId,
-          repo: pr.repo,
+          repo,
           severity: missed.severity,
           category: missed.category,
+          cause,
+          ...(matchedSkippedFile ? { file: matchedSkippedFile } : {}),
           comment: missed.comment,
         });
+        fnBuckets.set(repo, list);
       }
     }
+  }
+
+  for (const list of fpBuckets.values()) {
+    list.sort((a, b) => (b.sys1Prob ?? 0) - (a.sys1Prob ?? 0) || severityScore(b.severity) - severityScore(a.severity));
+  }
+  for (const list of cleanFpBuckets.values()) {
+    list.sort((a, b) => (b.sys1Prob ?? 0) - (a.sys1Prob ?? 0) || severityScore(b.severity) - severityScore(a.severity));
+  }
+  for (const list of fnBuckets.values()) {
+    list.sort((a, b) => {
+      const coreDiff = Number(RSI_CORE_CATEGORIES.has(b.category.toLowerCase())) - Number(RSI_CORE_CATEGORIES.has(a.category.toLowerCase()));
+      if (coreDiff !== 0) return coreDiff;
+      const causeRank = (c: string) => (c === 'brain_missed' ? 2 : c === 'unknown' ? 1 : 0);
+      const causeDiff = causeRank(b.cause) - causeRank(a.cause);
+      if (causeDiff !== 0) return causeDiff;
+      return severityScore(b.severity) - severityScore(a.severity);
+    });
   }
 
   return {
@@ -136,9 +272,15 @@ export function diagnoseDevReport(report: AggregateMartianReport): RsiDiagnosisS
     cleanSpecificity: report.cleanMetrics.specificity,
     cleanFpCount: report.cleanMetrics.totalCleanFp,
     triageSkipRate: report.efficiency.triageSkipRate,
-    topFalsePositives: topFalsePositives.slice(0, 12),
-    topCleanFalsePositives: topCleanFalsePositives.slice(0, 8),
-    topMissedGoldens: topMissedGoldens.slice(0, 12),
+    totalFalsePositives,
+    totalMissedGoldens,
+    fpByRepo,
+    fnByRepo,
+    fnByCategory,
+    missedAttribution,
+    topFalsePositives: roundRobinByRepo(fpBuckets, 20),
+    topCleanFalsePositives: roundRobinByRepo(cleanFpBuckets, 12),
+    topMissedGoldens: roundRobinByRepo(fnBuckets, 20),
   };
 }
 
@@ -206,6 +348,7 @@ Analyze the Dev-split evaluation trace below and propose ONE targeted, generaliz
 CRITICAL ANTI-OVERFITTING & RECALL-PRESERVATION RULES:
 - NEVER mention specific repository names, PR numbers, file paths, or function names from the Dev examples.
 - Extract ONLY generalizable engineering patterns (e.g., general bug classes to check in defectFocusHints, or narrow, concrete false-positive patterns in negativeConstraints).
+- Respect missedAttribution in the diagnosis: only target "brain_missed" patterns in defectFocusHints; do not blame Brain prompts for "triage_skipped" files.
 ${
   isHighRecall
     ? `- HIGH-RECALL MODE ACTIVE: NEVER add broad self-censoring rules (e.g. "when in doubt return empty" or "avoid reporting unless 100% certain") that suppress genuine Recall! Promotion strictly enforces ΔRecall >= -1.5pp.

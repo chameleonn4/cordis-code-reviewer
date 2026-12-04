@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPLIT_PATH = path.join(ROOT, 'datasets', 'martian-offline', 'split.json');
 
-const TRIVIAL_SKIP_RE = /\.(?:md|mdx|txt|rst|json|ya?ml|toml|css|scss|less|svg|po|pot|locales?|lock|html|xml)$/i;
+const TRIVIAL_SKIP_RE = /\.(?:md|mdx|txt|rst|json|ya?ml|toml|svg|po|pot|locales?|lock|html|xml)$/i;
 const TEST_FILE_RE = /(?:_test\.|\.test\.|\.spec\.|\/tests?\/|\/specs?\/)/i;
 
 function parseArg(flag, fallback = undefined) {

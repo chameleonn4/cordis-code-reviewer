@@ -18,6 +18,11 @@
   config:
     # 异构独立裁判 & RSI Meta-Proposer: bcilabpro (DeepSeek 4.1 Flash), 凭据 BCILAB_PRO_KEY
     provider: bcilabpro
+- id: criticLlm
+  name: ./dist/plugins/services/critic-llm.js
+  config:
+    # PR级对抗式复审 Critic (System 2 Slow): bciflash high (全PR仅1次调用), 凭据 BCILAB_FLASH_KEY
+    provider: bciflash
 - id: sys1Decision
   name: ./dist/plugins/services/sys1-decision.js
   config:
@@ -28,6 +33,8 @@
     enableTtt: false
 - id: reviewBrainAgent
   name: ./dist/plugins/agents/review-brain-agent.js
+- id: reviewCritic
+  name: ./dist/plugins/services/review-critic.js
 - id: repoContextRetriever
   name: ./dist/plugins/services/repo-context-retriever.js
 - id: dualSystemOrchestrator

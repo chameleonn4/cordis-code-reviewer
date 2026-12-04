@@ -30,7 +30,7 @@ import {
   buildPrSys1Prefix,
   extractLocalDiffHunk,
 } from '../../context/ttt-task-builder.js';
-import type { CrossFileCandidate, SymbolEvidenceItem } from './repo-context-retriever.js';
+import type { CrossFileCandidate } from './repo-context-retriever.js';
 
 export interface Sys1DecisionConfig {
   /** Base URL of local FastAPI sys1-engine */
@@ -51,10 +51,12 @@ export interface Sys1DecisionConfig {
   triageSkipThreshold?: number;
   /** Accept findings when P(real_bug) >= this threshold */
   gateBugThreshold?: number;
-  /** Whether auxiliary Agnes routes (find_relevant / recall_audit) use LoRA (default false = native zero-shot karpo-4B) */
+  /** Whether auxiliary Agnes routes (find_relevant) use LoRA (default false = native zero-shot karpo-4B) */
   useLoraForAuxRoutes?: boolean;
-  /** Threshold for recall_audit Pass-2 trigger */
-  recallAuditThreshold?: number;
+  /** Use V4 unified binary ordered value triage (worth_review vs low_value) with dual thresholds */
+  binaryValueTriage?: boolean;
+  /** Worth-review threshold >= this routes to full-repo in binary value triage mode (default 0.45) */
+  triageFullRepoThreshold?: number;
   /** Request timeout in ms */
   timeoutMs?: number;
 }
@@ -106,25 +108,6 @@ export interface Sys1GateBatchResult {
 export interface Sys1FindRelevantResult {
   selected: CrossFileCandidate[];
   scores: Array<{ id: string; path: string; prob: number; kept: boolean }>;
-}
-
-export interface Sys1RecallAuditResult {
-  flaggedFiles: GitFileChange[];
-  scores: Array<{ filePath: string; needPass2Prob: number; triggered: boolean }>;
-}
-
-export interface Sys1GrayZoneRejudgeItem {
-  finding: ReviewFinding;
-  evidence: SymbolEvidenceItem[];
-}
-
-export interface Sys1GrayZoneRejudgeResult {
-  results: Array<{
-    findingId: string;
-    realBugProbability: number;
-    rawRealBugProbability?: number;
-    entropy: number;
-  }>;
 }
 
 const ALWAYS_SKIP_PATTERNS = [
@@ -269,22 +252,46 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
       return { decisions };
     }
 
+    const useBinaryValue = overrides.binaryValueTriage ?? this.config.binaryValueTriage ?? false;
+    const fullRepoThresh = overrides.triageFullRepoThreshold ?? this.config.triageFullRepoThreshold ?? 0.45;
     const prefix = buildPrSys1Prefix(prTitle, diff);
     const questions: EngineQuestion[] = [];
     for (let i = 0; i < candidates.length; i++) {
       const f = candidates[i];
       const preview = (f.diff ?? '').slice(0, 600).replace(/\n+/g, '\n');
-      questions.push({
-        id: `triage:${i}`,
-        prompt:
-          `Assess defect risk for modified file \`${f.path}\` (+${f.additions}/-${f.deletions}).\n` +
-          `Snippet:\n${preview}\nShould a deep code review brain inspect this file for functional bugs, security, concurrency, data, or API defects?`,
-        options: [
-          { label: 'high', description: 'High defect risk: core business logic, state, auth, queries, APIs, or concurrency — must deep review' },
-          { label: 'low', description: 'Moderate/low risk: helper code, minor edge cases, or tests — review if budget permits' },
-          { label: 'skip', description: 'Negligible defect risk: pure docs, comments, formatting, translations, or trivial rename — skip deep review' },
-        ],
-      });
+      questions.push(
+        useBinaryValue
+          ? {
+              id: `triage:${i}`,
+              prompt:
+                `Assess the incremental code review value of inspecting this file \`${f.path}\` (+${f.additions}/-${f.deletions}).\n` +
+                `Diff:\n${preview}\n` +
+                `Does this change likely contain a real defect or risky logic worth deep full-repo inspection?`,
+              options: [
+                {
+                  label: 'worth_review',
+                  description:
+                    'High incremental review value: likely contains a real functional, security, concurrency, data, or API defect worth deep full-repo inspection',
+                },
+                {
+                  label: 'low_value',
+                  description:
+                    'Low incremental review value: clean, routine, cosmetic, or unlikely to yield a real defect worth deep inspection',
+                },
+              ],
+            }
+          : {
+              id: `triage:${i}`,
+              prompt:
+                `Assess defect risk for modified file \`${f.path}\` (+${f.additions}/-${f.deletions}).\n` +
+                `Snippet:\n${preview}\nShould a deep code review brain inspect this file for functional bugs, security, concurrency, data, or API defects?`,
+              options: [
+                { label: 'high', description: 'High defect risk: core business logic, state, auth, queries, APIs, or concurrency — must deep review' },
+                { label: 'low', description: 'Moderate/low risk: helper code, minor edge cases, or tests — review if budget permits' },
+                { label: 'skip', description: 'Negligible defect risk: pure docs, comments, formatting, translations, or trivial rename — skip deep review' },
+              ],
+            },
+      );
     }
 
     const response = await this.callEngine({
@@ -300,11 +307,19 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
     for (let i = 0; i < candidates.length; i++) {
       const f = candidates[i];
       const dec = response.decisions.find((d) => d.id === `triage:${i}`);
-      const pSkip = dec?.probabilities['skip'] ?? 0;
-      const pHigh = dec?.probabilities['high'] ?? 0.5;
+      const pSkip = useBinaryValue
+        ? (dec?.probabilities['low_value'] ?? (1 - (dec?.probabilities['worth_review'] ?? 0.5)))
+        : (dec?.probabilities['skip'] ?? 0);
+      const pHigh = useBinaryValue
+        ? (dec?.probabilities['worth_review'] ?? 0.5)
+        : (dec?.probabilities['high'] ?? 0.5);
       const pReview = 1 - pSkip;
       const skipped = pSkip > opts.triageSkipThreshold;
-      const riskTier: 'skip' | 'low' | 'high' = skipped ? 'skip' : pHigh >= 0.4 ? 'high' : 'low';
+      const riskTier: 'skip' | 'low' | 'high' = skipped
+        ? 'skip'
+        : pHigh >= (useBinaryValue ? fullRepoThresh : 0.4)
+          ? 'high'
+          : 'low';
       const contextPolicy: 'diff-only' | 'file' | 'related-file' =
         riskTier === 'high' ? 'file' : 'diff-only';
 
@@ -535,145 +550,6 @@ export class Sys1DecisionService extends Service<Sys1DecisionConfig> {
         kept: keptIds.has(s.cand.id),
       })),
     };
-  }
-
-  /**
-   * V3 Agnes Route 2 (`uses.stop` -> `recall_audit`):
-   * Audits high-risk (`full-repo`) files that produced 0 findings in Pass-1 in ONE batched
-   * forward pass (~60-120ms), triggering Pass-2 adversarial hunter ONLY on high-miss-risk files.
-   */
-  async auditEmptyFilesForPass2(
-    prTitle: string,
-    diff: GitDiffInfo,
-    emptyFiles: readonly GitFileChange[],
-    overrides: Partial<Sys1DecisionConfig> = {},
-    maxPass2Files = 4,
-  ): Promise<Sys1RecallAuditResult> {
-    const opts = this.getRuntimeOptions(overrides);
-    const threshold = overrides.recallAuditThreshold ?? this.config.recallAuditThreshold ?? 0.50;
-    if (emptyFiles.length === 0 || !opts.enabled) {
-      return { flaggedFiles: [], scores: [] };
-    }
-
-    const prefix = buildPrSys1GatePrefix(
-      prTitle,
-      diff,
-      emptyFiles.map((f) => f.path),
-    );
-    const questions: EngineQuestion[] = emptyFiles.map((f, idx) => ({
-      id: `audit:${idx}`,
-      prompt:
-        `First-pass code review reported 0 defects for high-risk file \`${f.path}\` (+${f.additions}/-${f.deletions}).\n` +
-        `Diff preview:\n${(f.diff ?? '').slice(0, 500)}\n` +
-        `Does this file contain complex logic, state transitions, error paths, deleted checks, auth/security, or cross-file contract changes with high risk of a missed bug that merits a focused second-pass audit?`,
-      options: [
-        { label: 'need_pass2', description: 'Yes — high risk of a missed real bug (logic, contract, deleted guard, concurrency, or security); run second pass' },
-        { label: 'clean', description: 'No — straightforward or low-risk change; empty first pass is likely accurate' },
-      ],
-    }));
-
-    const useLoraAux = overrides.useLoraForAuxRoutes ?? this.config.useLoraForAuxRoutes ?? false;
-    const response = await this.callEngine({
-      prefix,
-      questions,
-      debias: opts.debias,
-      use_lora: useLoraAux,
-      ttt: this.buildTttConfig(false),
-      ttt_tasks: [],
-      max_prefix_tokens: 1536,
-    });
-
-    const scored = emptyFiles.map((f, idx) => {
-      const dec = response.decisions.find((d) => d.id === `audit:${idx}`);
-      const needPass2Prob = dec?.probabilities['need_pass2'] ?? 0;
-      return { file: f, needPass2Prob };
-    });
-    scored.sort((a, b) => b.needPass2Prob - a.needPass2Prob);
-
-    const flagged = scored
-      .filter((s) => s.needPass2Prob >= threshold)
-      .slice(0, maxPass2Files);
-    const flaggedSet = new Set(flagged.map((s) => s.file.path));
-
-    return {
-      flaggedFiles: flagged.map((s) => s.file),
-      scores: scored.map((s) => ({
-        filePath: s.file.path,
-        needPass2Prob: s.needPass2Prob,
-        triggered: flaggedSet.has(s.file.path),
-      })),
-    };
-  }
-
-  /**
-   * V3 Agnes Route 3 (`uses.batch` -> Gray-Zone 1-Hop Re-Judgment):
-   * Re-scores gray-zone L2 findings in ONE single batched forward pass after appending
-   * deterministic 1-Hop cross-file code evidence (0 extra Brain LLM calls).
-   */
-  async rejudgeGrayZoneFindings(
-    prTitle: string,
-    diff: GitDiffInfo,
-    items: readonly Sys1GrayZoneRejudgeItem[],
-    overrides: Partial<Sys1DecisionConfig> = {},
-  ): Promise<Sys1GrayZoneRejudgeResult> {
-    const opts = this.getRuntimeOptions(overrides);
-    if (items.length === 0 || !opts.enabled) {
-      return { results: [] };
-    }
-
-    const prefix = buildPrSys1GatePrefix(
-      prTitle,
-      diff,
-      items.map((it) => it.finding.file),
-    );
-    const fileByPath = new Map(diff.files.map((f) => [f.path, f]));
-    const questions: EngineQuestion[] = items.map(({ finding: f, evidence }, idx) => {
-      const targetLine = f.line ?? f.startLine ?? 1;
-      const localHunk = extractLocalDiffHunk(fileByPath.get(f.file), targetLine, 550);
-      const evBlock = evidence
-        .map(
-          (e) =>
-            `[${e.kind}] ${e.filePath}:${e.startLine}-${e.endLine} (symbol \`${e.symbol}\`):\n${e.excerpt.slice(0, 420)}`,
-        )
-        .join('\n---\n');
-      return {
-        id: `gray:${idx}`,
-        prompt:
-          `Candidate review comment on \`${f.file}\` line ${targetLine} [${f.severity}/${f.type}]:\n` +
-          `Summary: ${f.message}\n` +
-          (f.description ? `Details: ${f.description.slice(0, 350)}\n` : '') +
-          (f.code ? `Cited code: \`${f.code.slice(0, 180)}\`\n` : '') +
-          (localHunk ? `Local diff around line ${targetLine}:\n${localHunk}\n` : '') +
-          `Additional Cross-File Context (may confirm, refute, or be neutral):\n${evBlock}\n` +
-          `Considering BOTH the local diff and this additional cross-file context, is this a genuine, concrete defect introduced or exposed by this PR?`,
-        options: [
-          { label: 'real_bug', description: 'Yes — genuine, concrete bug, security, concurrency, data integrity, or API defect supported by the diff or cross-file context' },
-          { label: 'false_positive', description: 'No — false positive, speculative concern, or stylistic nitpick' },
-        ],
-      };
-    });
-
-    const response = await this.callEngine({
-      prefix,
-      questions,
-      debias: opts.debias,
-      use_lora: opts.useLora,
-      ttt: this.buildTttConfig(false),
-      ttt_tasks: [],
-      max_prefix_tokens: 2048,
-    });
-
-    const results = items.map(({ finding: f }, idx) => {
-      const dec = response.decisions.find((d) => d.id === `gray:${idx}`);
-      return {
-        findingId: f.id,
-        realBugProbability: dec?.probabilities['real_bug'] ?? (f.metadata?.sys1RealBugProbability as number | undefined) ?? 0.5,
-        rawRealBugProbability: dec?.raw_probabilities_unpermuted?.['real_bug'],
-        entropy: dec?.entropy ?? 0,
-      };
-    });
-
-    return { results };
   }
 }
 

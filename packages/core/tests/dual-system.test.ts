@@ -17,16 +17,21 @@ import {
 import {
   DEFAULT_DUAL_SYSTEM_SPEC,
   DEFAULT_V3_HIGH_RECALL_SPEC,
+  diagnoseDevReport,
   shouldPromoteCandidate,
 } from '../src/plugins/services/rsi-evolver.js';
 import { AgentRegistry } from '../src/plugins/services/agent-registry.js';
 import { EvidenceVerifierService } from '../src/plugins/services/evidence-verifier.js';
 import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
 import { ReviewBrainAgent } from '../src/plugins/agents/review-brain-agent.js';
+import { ReviewCriticService } from '../src/plugins/services/review-critic.js';
 import { Sys1DecisionService } from '../src/plugins/services/sys1-decision.js';
 import {
   RepoContextRetrieverService,
+  buildFileOutlineSnippet,
+  buildHolisticPrSiblingContext,
   buildPrChangeMap,
+  extractBaseTypeSpecifiers,
   extractDiffSymbols,
   extractFindingSymbols,
   extractImportSpecifiers,
@@ -351,7 +356,7 @@ describe('Cordis × Agnes Dual-System Core', () => {
     }
   });
 
-  it('batches L2 gate across multiple files into ONE PR-level gatePrFindings call with single shared TTT and pure-forward triage', async () => {
+  it('batches L2 gate across multiple files into ONE PR-level gatePrFindings call with online TTT disabled', async () => {
     const multiFileDiff = `diff --git a/src/a.py b/src/a.py
 --- a/src/a.py
 +++ b/src/a.py
@@ -411,15 +416,6 @@ diff --git a/src/b.py b/src/b.py
             entropy: 0.1,
             skipped: false,
           })),
-          tttMetrics: {
-            ran: false,
-            fell_back: false,
-            steps_completed: 0,
-            num_tasks: 0,
-            num_updated_params: 0,
-            param_drift_l2: 0,
-            duration_ms: 0,
-          },
         };
       }
 
@@ -445,15 +441,6 @@ diff --git a/src/b.py b/src/b.py
           })),
           accepted: enriched,
           rejected: [],
-          tttMetrics: {
-            ran: Boolean(overrides.enableTtt),
-            fell_back: false,
-            steps_completed: 3,
-            num_tasks: tttTasks.length,
-            num_updated_params: 12800,
-            param_drift_l2: 0.05,
-            duration_ms: 2900,
-          },
         };
       }
     }
@@ -481,13 +468,12 @@ diff --git a/src/b.py b/src/b.py
       expect(triageCalls[0].enableTtt).toBe(false);
       expect(triageCalls[0].tttTaskCount).toBe(0);
 
-      // PR-level gatePrFindings runs ONCE across ALL 2 files with TTT enabled
+      // PR-level gatePrFindings runs ONCE across ALL 2 files with online TTT forced off in V4
       expect(gatePrCalls).toHaveLength(1);
       expect(gatePrCalls[0].findingCount).toBe(2);
-      expect(gatePrCalls[0].enableTtt).toBe(true);
+      expect(gatePrCalls[0].enableTtt).toBe(false);
+      expect(gatePrCalls[0].tttTaskCount).toBe(0);
       expect(out.findings).toHaveLength(2);
-      expect(out.tttMetrics?.ran).toBe(true);
-      expect(out.tttMetrics?.duration_ms).toBe(2900);
     } finally {
       await ctx.stop();
     }
@@ -547,7 +533,7 @@ diff --git a/src/tokens.py b/src/tokens.py
     expect(syms).toContain('verify_org_token');
   });
 
-  it('exercises V3 high-recall mode, activated full-repo rank, recall_audit Pass-2, and gray-zone 1-hop verification', async () => {
+  it('exercises high-recall mode, activated full-repo rank, PR change map, and find_relevant without dead Pass-2 or Sys1 gray-zone rejudge', async () => {
     const twoFileDiff = `diff --git a/src/auth.py b/src/auth.py
 --- a/src/auth.py
 +++ b/src/auth.py
@@ -578,16 +564,7 @@ diff --git a/src/tokens.py b/src/tokens.py
       async askDetailed(prompt: string, system = ''): Promise<LLMResponse> {
         brainPrompts.push({ prompt, system });
         const isAuth = prompt.includes('Target File: src/auth.py');
-        const isPass2 = prompt.includes('Audit Pass: 2');
-        if (isAuth && !isPass2) {
-          // Pass-1 returns empty on auth.py to trigger recall_audit Pass-2!
-          return {
-            model: 'bcilab-lite',
-            content: JSON.stringify({ findings: [] }),
-            usage: { promptTokens: 120, completionTokens: 20, totalTokens: 140 },
-          };
-        }
-        if (isAuth && isPass2) {
+        if (isAuth) {
           return {
             model: 'bcilab-lite',
             content: JSON.stringify({
@@ -597,7 +574,7 @@ diff --git a/src/tokens.py b/src/tokens.py
                   severity: 'error',
                   line: 6,
                   endLine: 6,
-                  message: 'Pass-2 caught null member passed to verify_org_token',
+                  message: 'Null member passed to verify_org_token',
                   description: 'org_ctx.member may be None before calling verify_org_token.',
                   evidence: 'return verify_org_token(org_ctx.member, token)',
                   confidence: 0.78,
@@ -616,8 +593,6 @@ diff --git a/src/tokens.py b/src/tokens.py
     }
 
     let findRelCalls = 0;
-    let recallAuditCalls = 0;
-    let grayZoneRejudgeCalls = 0;
 
     class MockV3RepoRetriever extends RepoContextRetrieverService {
       override async retrieveCandidatePoolForFile(_params: any) {
@@ -688,42 +663,23 @@ diff --git a/src/tokens.py b/src/tokens.py
           scores: candidates.map((c) => ({ id: c.id, path: c.path, prob: 0.85, kept: true })),
         };
       }
-      override async auditEmptyFilesForPass2(_prTitle: any, _diff: any, emptyFiles: any[]) {
-        recallAuditCalls++;
-        return {
-          flaggedFiles: emptyFiles,
-          scores: emptyFiles.map((f) => ({ filePath: f.path, needPass2Prob: 0.72, triggered: true })),
-        };
-      }
       override async gatePrFindings(_prTitle: any, _diff: any, findings: any[]) {
-        // Put finding into gray zone [0.25, 0.65) -> initial p1 = 0.38 (< threshold 0.42)
         const enriched = findings.map((f) => ({
           ...f,
-          metadata: { ...f.metadata, confidence: 0.38, sys1RealBugProbability: 0.38 },
+          metadata: { ...f.metadata, confidence: 0.72, sys1RealBugProbability: 0.72 },
         }));
         return {
           decisions: enriched.map((f) => ({
             findingId: f.id,
             filePath: f.file,
             line: f.line ?? 1,
-            realBugProbability: 0.38,
-            entropy: 0.6,
-            accepted: false,
+            realBugProbability: 0.72,
+            entropy: 0.3,
+            accepted: true,
             threshold: 0.42,
           })),
-          accepted: [],
-          rejected: enriched,
-        };
-      }
-      override async rejudgeGrayZoneFindings(_prTitle: any, _diff: any, items: any[]) {
-        grayZoneRejudgeCalls++;
-        // With 1-Hop sibling evidence proving member.is_admin dereference, Sys1 boosts p2 to 0.81!
-        return {
-          results: items.map((it) => ({
-            findingId: it.finding.id,
-            realBugProbability: 0.81,
-            entropy: 0.25,
-          })),
+          accepted: enriched,
+          rejected: [],
         };
       }
     }
@@ -742,7 +698,7 @@ diff --git a/src/tokens.py b/src/tokens.py
     try {
       const diff = parseUnifiedDiff(twoFileDiff, 'pr-v3-routes');
       const out = await ctx.dualSystemOrchestrator!.reviewPrDiff(diff, {
-        prTitle: 'V3 Agnes routes integration',
+        prTitle: 'V4 cleaned orchestrator routes integration',
         spec: DEFAULT_V3_HIGH_RECALL_SPEC,
         repoBarePath: 'mock-bare',
         prHeadRef: 'refs/pr/1',
@@ -751,28 +707,21 @@ diff --git a/src/tokens.py b/src/tokens.py
         enablePrChangeMap: true,
         fullRepoTopRatio: 0.5,
         enableFindRelevant: true,
-        enableRecallAudit: true,
-        enableGrayZoneVerify: true,
       });
 
-      // High-recall prompt must NOT contain 'Max concrete findings' and MUST include PR Cross-File Change Map
+      // High-recall prompt must NOT contain 'Max concrete findings', MUST put target context BEFORE PR Cross-File Change Map
       expect(brainPrompts[0].prompt).not.toContain('Max concrete findings');
       expect(brainPrompts[0].prompt).toContain('PR Cross-File Change Map');
+      expect(brainPrompts[0].prompt.indexOf('<source>')).toBeLessThan(
+        brainPrompts[0].prompt.indexOf('PR Cross-File Change Map'),
+      );
       // Top-50% relative rank activated full-repo for src/auth.py despite pHigh=0.28 < 0.40
       expect(out.fullRepoFiles).toBe(1);
       expect(findRelCalls).toBe(1);
       expect(out.findRelevantFiles).toBe(1);
       expect(out.findRelevantSnippetsKept).toBe(1);
-      // recall_audit triggered Pass-2 on empty full-repo file src/auth.py
-      expect(recallAuditCalls).toBe(1);
-      expect(out.recallAuditPass2Files).toBe(1);
-      // Gray-zone 1-Hop lookup found sibling src/tokens.py and stabilized 0.38 & 0.81 -> 0.595 (rescued!)
-      expect(grayZoneRejudgeCalls).toBe(1);
-      expect(out.grayZoneVerifiedCount).toBe(1);
       expect(out.findings).toHaveLength(1);
-      expect(out.findings[0].metadata?.sys1RealBugProbability).toBeCloseTo(0.595, 5);
-      expect(out.findings[0].metadata?.sys1RejudgedRawProbability).toBe(0.81);
-      expect(out.findings[0].metadata?.sys1GrayZoneVerified).toBe(true);
+      expect(out.findings[0].metadata?.sys1RealBugProbability).toBeCloseTo(0.72, 5);
     } finally {
       await ctx.stop();
     }
@@ -798,5 +747,420 @@ diff --git a/src/tokens.py b/src/tokens.py
     expect(hunk).toContain('@@ -480,3 +481,4 @@');
     expect(hunk).toContain('scheduleCancelWithoutAwait');
     expect(hunk).not.toContain('topChange');
+  });
+
+  it('supports V4 multilingual retrieval: SCSS imports, Rails autoload, base-class extraction, file outline, and holistic PR diff', () => {
+    // 1. SCSS @import / @use
+    const scssSpecs = extractImportSpecifiers('app/assets/stylesheets/header.scss', `@use "./mixins";\n@import "variables";`, 48, true);
+    expect(scssSpecs).toContain('./mixins');
+    expect(scssSpecs).toContain('variables');
+
+    // 2. Ruby / Rails autoloading prioritizing app/ and lib/ over spec/
+    const rbSpecs = extractImportSpecifiers(
+      'app/models/post.rb',
+      `class Post < ActiveRecord::Base\n  include Discourse::Utils\n  def process\n    UploadCreator.new(self).create_for\n  end\nend`,
+      48,
+      true,
+    );
+    expect(rbSpecs).toContain('Discourse::Utils');
+    expect(rbSpecs).toContain('UploadCreator');
+    const rbTree = [
+      'spec/lib/upload_creator_spec.rb',
+      'lib/upload_creator.rb',
+      'app/models/post.rb',
+      'lib/discourse/utils.rb',
+    ];
+    const rbResolved = resolveImportedFiles('app/models/post.rb', rbSpecs, rbTree, new Set(rbTree), 10);
+    expect(rbResolved).toContain('lib/upload_creator.rb');
+    expect(rbResolved).toContain('lib/discourse/utils.rb');
+    expect(rbResolved).not.toContain('spec/lib/upload_creator_spec.rb');
+
+    // 3. Python / Java / TS base class & interface extraction
+    expect(extractBaseTypeSpecifiers('api.py', 'class BrowserEndpoint(Endpoint, MixinBase):\n    pass')).toEqual(['Endpoint', 'MixinBase']);
+    expect(extractBaseTypeSpecifiers('Client.java', 'public class ClientAuth extends BaseAuth implements PolicyCheck<String>, Serializable {')).toEqual(['BaseAuth', 'PolicyCheck']);
+    expect(extractBaseTypeSpecifiers('Handler.ts', 'export class ApiHandler extends BaseHandler implements IHandler {')).toEqual(['BaseHandler', 'IHandler']);
+
+    // 4. Large-file symbol outline snippet
+    const outline = buildFileOutlineSnippet(
+      'app/models/upload.rb',
+      'class Upload\n  def resize\n  end\n  def downsize(w, h)\n  end\nend\n',
+      'refs/pr/1',
+    );
+    expect(outline?.reason.code).toBe('file-outline');
+    expect(outline?.content).toContain('L1: class Upload');
+    expect(outline?.content).toContain('L4: def downsize(w, h)');
+
+    // 5. Holistic small PR sibling diff view (2..6 files, <=24K, skips test siblings for prod target)
+    const multiDiff = parseUnifiedDiff(
+      `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n+export const x = 1;\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1,1 +1,2 @@\n+export const y = 2;\ndiff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1,1 +1,2 @@\n+expect(x).toBe(1);\n`,
+      'pr-holistic',
+    );
+    const holistic = buildHolisticPrSiblingContext(multiDiff, 'a.ts');
+    expect(holistic).toContain('b.ts');
+    expect(holistic).not.toContain('a.ts');
+    expect(holistic).not.toContain('a.test.ts');
+    expect(buildHolisticPrSiblingContext(multiDiff, 'a.ts', 10, 8_000, 6)).toBe('');
+    expect(buildHolisticPrSiblingContext(multiDiff, 'a.ts', 24_000, 8_000, 2)).toBe('');
+  });
+
+  it('executes PR-level ReviewCriticService with 3-tier Progressive Disclosure, duplicate merge, test-file veto, and 0-call skip', async () => {
+    const criticDiff = parseUnifiedDiff(
+      `diff --git a/src/auth.py b/src/auth.py
+--- a/src/auth.py
++++ b/src/auth.py
+@@ -1,4 +1,6 @@
+ def login(user):
++    token = user.session.token
++    check = user.is_active
+     return token
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+--- a/tests/test_auth.py
++++ b/tests/test_auth.py
+@@ -1,2 +1,3 @@
+ def test_login():
++    assert login(None) is None
+`,
+      'pr-critic',
+    );
+
+    let llmCalls = 0;
+    class MockCriticLLM extends Service {
+      config = { model: 'bcilab-flash' };
+      experimentSettings = { maxTokens: 65536 };
+      constructor(ctx: Context) {
+        super(ctx, 'llm', true);
+      }
+      async askDetailed(prompt: string, system = ''): Promise<LLMResponse> {
+        llmCalls++;
+        if (system.includes('FINAL adversarial gatekeeper')) {
+          expect(prompt).toContain('[TEST FILE]');
+          return {
+            model: 'bcilab-flash',
+            content: JSON.stringify({
+              decisions: [
+                {
+                  index: 0,
+                  verdict: 'confirm',
+                  confidence: 0.88,
+                  reason: 'user.session dereferenced before null check',
+                  triggerPath: 'user=None -> AttributeError',
+                  mergedIntoIndex: null,
+                },
+                {
+                  index: 1,
+                  verdict: 'duplicate',
+                  confidence: 0.70,
+                  reason: 'Same null user root cause as #0',
+                  triggerPath: '',
+                  mergedIntoIndex: 0,
+                },
+                {
+                  index: 2,
+                  verdict: 'confirm',
+                  confidence: 0.58,
+                  reason: 'Minor warning below asymmetric warningThreshold 0.70',
+                  triggerPath: 'edge case',
+                  mergedIntoIndex: null,
+                },
+                {
+                  index: 3,
+                  verdict: 'reject',
+                  confidence: 0.12,
+                  reason: 'Test fixture nitpick',
+                  triggerPath: '',
+                  mergedIntoIndex: null,
+                },
+              ],
+            }),
+            usage: { promptTokens: 400, completionTokens: 120, totalTokens: 520 },
+          };
+        }
+        // Brain hunter mock
+        if (prompt.includes('Target File: src/auth.py')) {
+          return {
+            model: 'bcilab-flash',
+            content: JSON.stringify({
+              findings: [
+                {
+                  category: 'bug',
+                  severity: 'error',
+                  line: 2,
+                  endLine: 2,
+                  message: 'Null user dereference on user.session.token',
+                  evidence: 'token = user.session.token',
+                  confidence: 0.8,
+                },
+                {
+                  category: 'bug',
+                  severity: 'error',
+                  line: 3,
+                  endLine: 3,
+                  message: 'Duplicate null user dereference on user.is_active',
+                  evidence: 'check = user.is_active',
+                  confidence: 0.75,
+                },
+                {
+                  category: 'bug',
+                  severity: 'warning',
+                  line: 3,
+                  endLine: 3,
+                  message: 'Secondary warning on is_active',
+                  evidence: 'check = user.is_active',
+                  confidence: 0.65,
+                },
+              ],
+            }),
+            usage: { promptTokens: 200, completionTokens: 80, totalTokens: 280 },
+          };
+        }
+        return {
+          model: 'bcilab-flash',
+          content: JSON.stringify({
+            findings: [
+              {
+                category: 'test_gap',
+                severity: 'warning',
+                line: 2,
+                endLine: 2,
+                message: 'Test fixture nitpick',
+                evidence: 'assert login(None) is None',
+                confidence: 0.6,
+              },
+            ],
+          }),
+          usage: { promptTokens: 150, completionTokens: 50, totalTokens: 200 },
+        };
+      }
+    }
+
+    const ctx = new Context();
+    ctx.plugin(AgentRegistry);
+    ctx.plugin(EvidenceVerifierService);
+    ctx.plugin(ReviewAggregator, { minConfidence: 0 });
+    ctx.plugin(MockCriticLLM);
+    ctx.plugin(ReviewBrainAgent);
+    ctx.plugin(ReviewCriticService);
+    ctx.plugin(DualSystemOrchestratorService);
+    await ctx.start();
+
+    try {
+      // 0 candidates -> 0 Critic LLM calls
+      const emptyRes = await ctx.reviewCritic!.critiquePrCandidates({
+        prTitle: 'Empty',
+        diff: criticDiff,
+        candidates: [],
+      });
+      expect(emptyRes.criticCalls).toBe(0);
+      expect(llmCalls).toBe(0);
+
+      // End-to-end orchestrator with Critic + Layer 1 Risk Navigation + Layer 2 Inline + Layer 3 Watchlist
+      const out = await ctx.dualSystemOrchestrator!.reviewPrDiff(criticDiff, {
+        prTitle: 'Auth + Test',
+        spec: DEFAULT_V3_HIGH_RECALL_SPEC,
+        hunterMode: 'high-recall',
+        enableCritic: true,
+        skipSys1Gate: true,
+        criticOptions: { confirmThreshold: 0.5, warningThreshold: 0.7, watchlistThreshold: 0.3 },
+      });
+
+      expect(out.prRiskNavigation?.totalChangedFiles).toBe(2);
+      expect(out.errors).toEqual([]);
+      expect(out.l1VerifiedCandidates).toHaveLength(4);
+      expect(out.criticCalls).toBe(1);
+      expect(out.criticTokens).toBe(520);
+      expect(out.findings).toHaveLength(1);
+      expect(out.findings[0].metadata?.criticConfidence).toBe(0.88);
+      expect(out.watchlistFindings).toHaveLength(1);
+      expect(out.watchlistFindings![0].metadata?.criticConfidence).toBe(0.58);
+      expect(out.l1VerifiedCandidates).toHaveLength(4);
+    } finally {
+      await ctx.stop();
+    }
+  });
+
+  it('diagnoseDevReport prioritizes high-confidence FPs, balances across repos, and attributes FN causes', () => {
+    const mockReport = {
+      runId: 'test-diag',
+      armId: 'V4-CRITIC-DAY0',
+      armLabel: 'Test',
+      split: 'dev',
+      createdAt: new Date().toISOString(),
+      specVersion: 'spec-test',
+      profiles: {
+        strict: { precision: 0.4, recall: 0.4, f1: 0.4, f05: 0.4, tp: 2, fp: 3, fn: 3, matchedExcluded: 0 },
+        core: { precision: 0.4, recall: 0.4, f1: 0.4, f05: 0.4, tp: 2, fp: 3, fn: 3, matchedExcluded: 0 },
+        all: { precision: 0.4, recall: 0.4, f1: 0.4, f05: 0.4, tp: 2, fp: 3, fn: 3, matchedExcluded: 0 },
+      },
+      cleanMetrics: { totalCleanPrs: 1, zeroFpCleanPrs: 1, specificity: 1, totalCleanFp: 0 },
+      calibration: { count: 0, ece: 0, brier: 0, auroc: null },
+      efficiency: {
+        totalBrainTokens: 0, avgBrainTokensPerPr: 0, avgBrainCallsPerPr: 0,
+        avgLocalComputeMsPerPr: 0, totalJudgeTokens: 0, avgNetDurationMsPerPr: 0,
+        medianNetDurationMsPerPr: 0, avgDurationMsPerPr: 0, avgExternalWaitMsPerPr: 0,
+        totalFiles: 4, triageSkippedFiles: 1, triageSkipRate: 0.25,
+        tttRunCount: 0, tttFallbackCount: 0, avgTttDurationMs: 0,
+      },
+      prResults: [
+        {
+          prId: 'pr-alpha-1',
+          repo: 'alpha',
+          language: 'typescript',
+          split: 'dev',
+          isClean: false,
+          generatedCount: 2,
+          dedupGroupCount: 2,
+          goldenCount: 1,
+          dedupGroups: [[0], [1]],
+          candidates: [
+            {
+              candidateIndex: 0,
+              finding: { id: 'f1', agentId: 'a', createdAt: '', file: 'a.ts', severity: 'warning', message: 'Low conf FP', description: '' },
+              dedupGroupId: 0, isGroupRepresentative: true, matchedGoldenIds: [], isTruePositive: false, isMatchedExcluded: false, sys1Probability: 0.4,
+            },
+            {
+              candidateIndex: 1,
+              finding: { id: 'f2', agentId: 'a', createdAt: '', file: 'b.ts', severity: 'error', message: 'High conf FP', description: '' },
+              dedupGroupId: 1, isGroupRepresentative: true, matchedGoldenIds: [], isTruePositive: false, isMatchedExcluded: false, sys1Probability: 0.95,
+            },
+          ],
+          calibrationSamples: [],
+          matchedGoldenIds: [],
+          missedGoldenComments: [
+            { id: 'g1', severity: 'high', category: 'bug', comment: 'Missed bug in skipped_helper.ts' },
+          ],
+          triageDecisions: [
+            { filePath: 'src/skipped_helper.ts', riskTier: 'skip', highRiskProbability: 0.05, lowRiskProbability: 0.1, skipProbability: 0.85, calibrated: true },
+          ],
+          profileScores: {
+            strict: { tp: 0, fp: 2, fn: 1, matchedExcluded: 0 },
+            core: { tp: 0, fp: 2, fn: 1, matchedExcluded: 0 },
+            all: { tp: 0, fp: 2, fn: 1, matchedExcluded: 0 },
+          },
+          cleanPassed: false,
+          brainTokens: 0,
+          brainCalls: 0,
+          triageSkippedFiles: 1,
+          totalFiles: 2,
+          durationMs: 10,
+        },
+        {
+          prId: 'pr-zeta-1',
+          repo: 'zeta',
+          language: 'python',
+          split: 'dev',
+          isClean: false,
+          generatedCount: 1,
+          dedupGroupCount: 1,
+          goldenCount: 1,
+          dedupGroups: [[0]],
+          candidates: [
+            {
+              candidateIndex: 0,
+              finding: { id: 'f3', agentId: 'a', createdAt: '', file: 'z.py', severity: 'error', message: 'Zeta FP', description: '' },
+              dedupGroupId: 0, isGroupRepresentative: true, matchedGoldenIds: [], isTruePositive: false, isMatchedExcluded: false, sys1Probability: 0.88,
+            },
+          ],
+          calibrationSamples: [],
+          matchedGoldenIds: [],
+          missedGoldenComments: [
+            { id: 'g2', severity: 'high', category: 'bug', comment: 'Brain missed null check in auth.py' },
+          ],
+          triageDecisions: [
+            { filePath: 'src/auth.py', riskTier: 'high', highRiskProbability: 0.9, lowRiskProbability: 0.08, skipProbability: 0.02, calibrated: true },
+          ],
+          profileScores: {
+            strict: { tp: 0, fp: 1, fn: 1, matchedExcluded: 0 },
+            core: { tp: 0, fp: 1, fn: 1, matchedExcluded: 0 },
+            all: { tp: 0, fp: 1, fn: 1, matchedExcluded: 0 },
+          },
+          cleanPassed: false,
+          brainTokens: 0,
+          brainCalls: 0,
+          triageSkippedFiles: 0,
+          totalFiles: 1,
+          durationMs: 10,
+        },
+      ],
+    } as unknown as Parameters<typeof diagnoseDevReport>[0];
+
+    const diag = diagnoseDevReport(mockReport);
+    expect(diag.totalFalsePositives).toBe(3);
+    expect(diag.totalMissedGoldens).toBe(2);
+    expect(diag.fpByRepo).toEqual({ alpha: 2, zeta: 1 });
+    expect(diag.missedAttribution).toEqual({ triageSkipped: 1, brainMissed: 1, unknown: 0 });
+    // First round-robin pick from alpha is the 0.95 high-conf FP, second is from zeta
+    expect(diag.topFalsePositives[0].message).toBe('High conf FP');
+    expect(diag.topFalsePositives[1].repo).toBe('zeta');
+    expect(diag.topMissedGoldens.find((g) => g.prId === 'pr-alpha-1')?.cause).toBe('triage_skipped');
+    expect(diag.topMissedGoldens.find((g) => g.prId === 'pr-zeta-1')?.cause).toBe('brain_missed');
+  });
+
+  it('chunks mega-PR Critic candidates into batches of maxCandidatesPerBatch to prevent CoT timeouts', async () => {
+    const diff = parseUnifiedDiff(
+      `diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,1 +1,2 @@\n+const a = 1;\n`,
+      'pr-mega-critic',
+    );
+    const batchSizes: number[] = [];
+    class MockBatchCriticLLM extends Service {
+      config = { model: 'bcilab-flash' };
+      experimentSettings = { maxTokens: 65536 };
+      constructor(ctx: Context) {
+        super(ctx, 'llm', true);
+      }
+      async askDetailed(prompt: string): Promise<LLMResponse> {
+        const m = prompt.match(/Total L1 Candidates to Critique: (\d+)/);
+        const count = Number(m?.[1] ?? 0);
+        batchSizes.push(count);
+        return {
+          model: 'bcilab-flash',
+          content: JSON.stringify({
+            decisions: Array.from({ length: count }, (_, idx) => ({
+              index: idx,
+              verdict: idx === 0 ? 'confirm' : 'reject',
+              confidence: idx === 0 ? 0.9 : 0.2,
+              reason: 'batch check',
+              triggerPath: idx === 0 ? 'concrete path' : '',
+              mergedIntoIndex: null,
+            })),
+          }),
+          usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+        };
+      }
+    }
+
+    const ctx = new Context();
+    ctx.plugin(MockBatchCriticLLM);
+    ctx.plugin(ReviewCriticService);
+    await ctx.start();
+
+    const candidates = Array.from({ length: 12 }, (_, idx) => ({
+      id: `cand-${idx}`,
+      agentId: 'reviewBrainAgent',
+      createdAt: new Date().toISOString(),
+      file: 'src/app.ts',
+      line: 1,
+      severity: 'error' as const,
+      category: 'Code Defect',
+      message: `Issue ${idx}`,
+      description: `Description ${idx}`,
+      metadata: { confidence: 0.7 },
+    }));
+
+    const out = await ctx.reviewCritic!.critiquePrCandidates({
+      prTitle: 'Mega PR',
+      diff,
+      candidates,
+      confirmThreshold: 0.76,
+      warningThreshold: 0.75,
+      maxCandidatesPerBatch: 10,
+    });
+
+    expect(batchSizes).toEqual([10, 2]);
+    expect(out.criticCalls).toBe(2);
+    expect(out.criticTokens).toBe(240);
+    expect(out.inlineFindings.map((f) => f.id)).toEqual(['cand-0', 'cand-10']);
+    expect(out.rejectedFindings.length).toBe(10);
+    expect(out.decisions.length).toBe(12);
+    await ctx.stop();
   });
 });

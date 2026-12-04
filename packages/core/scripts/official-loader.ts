@@ -55,7 +55,8 @@ export function createRuntimeLoaderConfig(
     directory,
     `${prefix}${process.pid}.${randomUUID()}${suffix}`
   );
-  if (disabledPluginIds.length === 0) {
+  const overrideProvider = process.env.AACR_LLM_PROVIDER?.trim();
+  if (disabledPluginIds.length === 0 && !overrideProvider) {
     copyFileSync(sourcePath, path, fsConstants.COPYFILE_EXCL);
   } else {
     const yaml = getLoaderYaml();
@@ -65,6 +66,16 @@ export function createRuntimeLoaderConfig(
     for (const pluginId of disabledPluginIds) {
       const entry = entries.find((candidate) => candidate.id === pluginId);
       if (entry) entry.disabled = true;
+    }
+    if (overrideProvider) {
+      const llmEntry = entries.find((candidate) => candidate.id === 'llm');
+      if (llmEntry) {
+        const existingCfg =
+          llmEntry.config && typeof llmEntry.config === 'object'
+            ? (llmEntry.config as Record<string, unknown>)
+            : {};
+        llmEntry.config = { ...existingCfg, provider: overrideProvider };
+      }
     }
     writeFileSync(path, yaml.dump(entries, { noRefs: true, lineWidth: -1 }), {
       encoding: 'utf8',

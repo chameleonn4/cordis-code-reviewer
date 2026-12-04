@@ -604,4 +604,171 @@ describe('LLMService', () => {
     await secondWave;
     expect(ctx.llm.concurrencyStatus.effectiveMax).toBe(4);
   });
+
+  it('selects bciflash with BCILAB_FLASH_KEY priority, BCIFLASH_API_KEY fallback, high reasoning_effort, and 65536 maxTokens', async () => {
+    vi.stubEnv('BCILAB_FLASH_KEY', '');
+    vi.stubEnv('BCIFLASH_API_KEY', 'fallback-flash-key');
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"findings":[]}' } }],
+            model: 'bcilab-flash',
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+
+    expect(ctx.llm.config).toMatchObject({
+      baseURL: 'http://10.101.169.111:18080/v1',
+      model: 'bcilab-flash',
+      timeout: 600_000,
+    });
+    expect(ctx.llm.experimentSettings).toMatchObject({
+      model: 'bcilab-flash',
+      reasoningEffort: 'high',
+      maxTokens: 65536,
+      maxConcurrentRequests: 3,
+      transientRetryMaxAttempts: 5,
+    });
+
+    await ctx.llm.askDetailed('Check diff', 'System');
+    const firstReq = fetchMock.mock.calls[0]?.[1];
+    expect((firstReq?.headers as Record<string, string>)?.Authorization).toBe('Bearer fallback-flash-key');
+    const firstBody = JSON.parse(String(firstReq?.body));
+    expect(firstBody.reasoning_effort).toBe('high');
+    expect(firstBody.thinking).toBeUndefined();
+    expect(firstBody.max_tokens).toBe(65536);
+
+    await ctx.stop();
+
+    // Primary BCILAB_FLASH_KEY overrides fallback and AACR_LLM_REASONING_EFFORT overrides effort
+    vi.stubEnv('BCILAB_FLASH_KEY', 'primary-flash-key');
+    vi.stubEnv('AACR_LLM_REASONING_EFFORT', 'low');
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+    expect(ctx.llm.experimentSettings.reasoningEffort).toBe('low');
+
+    await ctx.llm.askDetailed('Check diff 2', 'System');
+    const secondReq = fetchMock.mock.calls[1]?.[1];
+    expect((secondReq?.headers as Record<string, string>)?.Authorization).toBe('Bearer primary-flash-key');
+    expect(JSON.parse(String(secondReq?.body)).reasoning_effort).toBe('low');
+
+    await ctx.stop();
+
+    // AACR_LLM_REASONING_EFFORT=none disables reasoning_effort
+    vi.stubEnv('AACR_LLM_REASONING_EFFORT', 'none');
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+    expect(ctx.llm.experimentSettings.reasoningEffort).toBeUndefined();
+    await ctx.llm.askDetailed('Check diff 3', 'System');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body)).reasoning_effort).toBeUndefined();
+  });
+
+  it('staggers bciflash dispatches and isolates 429 cooldown per request without blocking siblings', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('BCILAB_FLASH_KEY', 'flash-stagger-key');
+    const dispatchTimes: Array<{ label: string; at: number }> = [];
+    let firstReqAttempts = 0;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ content?: string }> };
+      const label = body.messages?.[0]?.content ?? 'unknown';
+      dispatchTimes.push({ label, at: Date.now() });
+      if (label === 'req-1' && firstReqAttempts === 0) {
+        firstReqAttempts++;
+        return new Response('rate limit exceeded', {
+          status: 429,
+          headers: { 'Retry-After': '60' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: `ok-${label}` } }], model: 'bcilab-flash' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+
+    const p1 = ctx.llm.askDetailed('req-1');
+    const p2 = ctx.llm.askDetailed('req-2');
+    const p3 = ctx.llm.askDetailed('req-3');
+
+    // Advance 3s: req-1, req-2, req-3 should be staggered (~600-1200ms apart),
+    // and req-2/req-3 should succeed immediately even though req-1 hit 429 with Retry-After: 60.
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(p2).resolves.toMatchObject({ content: 'ok-req-2' });
+    await expect(p3).resolves.toMatchObject({ content: 'ok-req-3' });
+
+    const r1Dispatch = dispatchTimes.find((d) => d.label === 'req-1')!;
+    const r2Dispatch = dispatchTimes.find((d) => d.label === 'req-2')!;
+    const r3Dispatch = dispatchTimes.find((d) => d.label === 'req-3')!;
+    expect(r2Dispatch.at - r1Dispatch.at).toBeGreaterThanOrEqual(600);
+    expect(r3Dispatch.at - r2Dispatch.at).toBeGreaterThanOrEqual(600);
+    expect(ctx.llm.concurrencyStatus.cooldownUntil).toBe(0);
+
+    // Advance 9s more (total 12s < 60s Retry-After): req-1 should retry after ~10-11s and succeed.
+    await vi.advanceTimersByTimeAsync(9_000);
+    const res1 = await p1;
+    expect(res1.content).toBe('ok-req-1');
+    expect(res1.rateLimitRetries).toBe(1);
+    expect(res1.rateLimitWaitMs).toBeGreaterThanOrEqual(10_000);
+    expect(res1.rateLimitWaitMs).toBeLessThan(12_000);
+  });
+
+  it('parses SSE text/event-stream responses when streaming is enabled on bciflash', async () => {
+    vi.stubEnv('BCILAB_FLASH_KEY', 'flash-sse-key');
+    let capturedBody: Record<string, unknown> | undefined;
+    const encoder = new TextEncoder();
+    const sseChunks = [
+      'data: {"model":"bcilab-flash","choices":[{"delta":{"reasoning_content":"step1 "}}]}\n\n',
+      'data: {"model":"bcilab-flash","choices":[{"delta":{"reasoning_content":"step2","content":"{\\"ok\\":true}"}}]}\n\n',
+      'data: {"model":"bcilab-flash","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}'));
+      const stream = new ReadableStream({
+        start(controller) {
+          for (const c of sseChunks) controller.enqueue(encoder.encode(c));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+
+    const res = await ctx.llm.askDetailed('test sse');
+    expect(capturedBody?.stream).toBe(true);
+    expect(capturedBody?.stream_options).toEqual({ include_usage: true });
+    expect(res.content).toBe('{"ok":true}');
+    expect(res.reasoningContentLength).toBe('step1 step2'.length);
+    expect(res.finishReason).toBe('stop');
+    expect(res.usage).toEqual({ promptTokens: 100, completionTokens: 20, totalTokens: 120 });
+  });
+
+  it('isolates bciflash 600s timeout from AACR_LLM_TIMEOUT_MS=90000', async () => {
+    vi.stubEnv('BCILAB_FLASH_KEY', 'flash-timeout-key');
+    vi.stubEnv('AACR_LLM_TIMEOUT_MS', '90000');
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bciflash' });
+    await ctx.start();
+    expect(ctx.llm.config.timeout).toBe(600_000);
+  });
 });

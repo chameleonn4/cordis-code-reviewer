@@ -23,6 +23,7 @@ interface SharedRequestCoordinator {
   aimdDownshifts: number;
   lastDownshiftAt: number;
   staggerAfterCooldown: boolean;
+  alwaysStagger: boolean;
   staggerMinMs: number;
   staggerMaxMs: number;
   nextDispatchAt: number;
@@ -88,9 +89,9 @@ function drainCoordinator(coordinator: SharedRequestCoordinator): void {
     coordinator.peakActiveRequests = Math.max(coordinator.peakActiveRequests, coordinator.activeRequests);
     waiter.resolve(createSharedPermit(coordinator, waiter.scope));
 
-    // After a 429 wave, ALWAYS advance nextDispatchAt by staggered jitter after each permit grant,
-    // even if another caller is about to enter from waitForRateLimitCooldown on the next microtask.
-    if (coordinator.staggerAfterCooldown) {
+    // After a 429 wave or when alwaysStagger is enabled, advance nextDispatchAt by staggered jitter
+    // after each permit grant so concurrent requests do not burst in the same millisecond.
+    if (coordinator.alwaysStagger || coordinator.staggerAfterCooldown) {
       const jitterMs = sampleStaggerMs(coordinator.staggerMinMs, coordinator.staggerMaxMs);
       if (jitterMs > 0) {
         coordinator.nextDispatchAt = Date.now() + jitterMs;
@@ -177,6 +178,7 @@ function acquireSharedCoordinator(
   aimdRecoverySuccesses = 6,
   staggerMinMs = 300,
   staggerMaxMs = 800,
+  alwaysStagger = false,
 ): { coordinator: SharedRequestCoordinator; memberId: symbol } {
   let coordinator = sharedRequestCoordinators.get(key);
   if (!coordinator) {
@@ -189,6 +191,7 @@ function acquireSharedCoordinator(
       aimdDownshifts: 0,
       lastDownshiftAt: -1_000,
       staggerAfterCooldown: false,
+      alwaysStagger,
       staggerMinMs,
       staggerMaxMs,
       nextDispatchAt: 0,
@@ -210,6 +213,7 @@ function acquireSharedCoordinator(
     coordinator.maxConcurrentRequests,
   );
   coordinator.aimdRecoverySuccesses = Math.min(coordinator.aimdRecoverySuccesses, aimdRecoverySuccesses);
+  coordinator.alwaysStagger = coordinator.alwaysStagger || alwaysStagger;
   coordinator.staggerMinMs = Math.min(coordinator.staggerMinMs, staggerMinMs);
   coordinator.staggerMaxMs = Math.min(coordinator.staggerMaxMs, staggerMaxMs);
   drainCoordinator(coordinator);
@@ -254,7 +258,8 @@ function releaseSharedCoordinator(
  *   apiKey: 'your-api-key'
  *   model: 'gpt-4'
  */
-export type LLMProvider = 'bciflash' | 'bcilite' | 'bcilabpro' | 'aixj' | 'custom';
+export type LLMProvider = 'bciflash' | 'bcilite' | 'bcilabpro' | 'deepseek' | 'aixj' | 'custom';
+export type LLMReasoningEffort = 'low' | 'medium' | 'high';
 
 export interface LLMConfig {
   /** Named connection profile selected by the Cordis LLM plugin. */
@@ -264,14 +269,19 @@ export interface LLMConfig {
   apiKey?: string;
   /** API Key 环境变量名（推荐方式） */
   apiKeyEnv?: string;
+  /** 备用 API Key 环境变量名列表（主环境变量未设置时按序回退） */
+  apiKeyEnvFallbacks?: string[];
   model?: string;
   defaultThinking?: 'enabled' | 'disabled';
   defaultThinkingEnv?: string;
+  defaultReasoningEffort?: LLMReasoningEffort;
+  defaultReasoningEffortEnv?: string;
   defaultTemperature?: number;
   defaultTemperatureEnv?: string;
   defaultMaxTokens?: number;
   defaultMaxTokensEnv?: string;
   timeout?: number;
+  timeoutEnv?: string;
   rateLimitRetryBaseDelayMs?: number;
   rateLimitRetryMaxDelayMs?: number;
   /** HTTP 429 后额外重试次数；-1 持续等待至恢复，0 禁用重试。 */
@@ -299,8 +309,14 @@ export interface LLMConfig {
   outputCostPerMillionTokensEnv?: string;
   /** Disable AIMD concurrency halving on 429 so benchmark arms always share identical fixed concurrency. */
   disableAimdThrottle?: boolean;
+  /** Always stagger consecutive request dispatches by staggerMinMs..staggerMaxMs even without prior 429s. */
+  alwaysStagger?: boolean;
+  /** On 429, cool down only the rejected request using fixed local delay without freezing sibling slots. */
+  perRequestRateLimitCooldown?: boolean;
   /** Retry transient gateway 502/503/504 responses and deduct wait window from net latency. */
   retryGateway5xx?: boolean;
+  /** Default HTTP SSE streaming mode to prevent proxy/gateway idle aborts during long thinking. */
+  defaultStream?: boolean;
 }
 
 const LLM_PROVIDER_PROFILES: Record<Exclude<LLMConfig['provider'], 'custom' | undefined>, Partial<LLMConfig>> = {
@@ -338,6 +354,7 @@ const LLM_PROVIDER_PROFILES: Record<Exclude<LLMConfig['provider'], 'custom' | un
     defaultMaxTokens: 8192,
     defaultMaxTokensEnv: 'JUDGE_LLM_MAX_TOKENS',
     timeout: 180_000,
+    timeoutEnv: 'JUDGE_LLM_TIMEOUT_MS',
     maxConcurrentRequests: 4,
     maxConcurrentRequestsEnv: 'JUDGE_LLM_MAX_CONCURRENT_REQUESTS',
     aimdRecoverySuccesses: 6,
@@ -353,24 +370,54 @@ const LLM_PROVIDER_PROFILES: Record<Exclude<LLMConfig['provider'], 'custom' | un
     inputCostPerMillionTokensEnv: 'BCILABPRO_INPUT_COST_PER_MILLION',
     outputCostPerMillionTokensEnv: 'BCILABPRO_OUTPUT_COST_PER_MILLION',
   },
+  deepseek: {
+    baseURL: 'https://api.deepseek.com',
+    apiKeyEnv: 'DEEPSEEK_API_KEY',
+    model: 'deepseek-chat',
+    defaultTemperature: 0,
+    defaultTemperatureEnv: 'JUDGE_LLM_TEMPERATURE',
+    defaultMaxTokens: 8192,
+    defaultMaxTokensEnv: 'JUDGE_LLM_MAX_TOKENS',
+    timeout: 180_000,
+    timeoutEnv: 'JUDGE_LLM_TIMEOUT_MS',
+    maxConcurrentRequests: 8,
+    maxConcurrentRequestsEnv: 'JUDGE_LLM_MAX_CONCURRENT_REQUESTS',
+    aimdRecoverySuccesses: 6,
+    staggerMinMs: 100,
+    staggerMaxMs: 300,
+    rateLimitRetryBaseDelayMs: 10_000,
+    rateLimitRetryMaxDelayMs: 60_000,
+    rateLimitRetryMaxAttempts: -1,
+    rateLimitRetryMaxAttemptsEnv: 'JUDGE_LLM_RATE_LIMIT_MAX_ATTEMPTS',
+    transientRetryMaxAttempts: 5,
+    transientRetryBaseDelayMs: 5_000,
+    transientRetryMaxDelayMs: 30_000,
+  },
   bciflash: {
     baseURL: 'http://10.101.169.111:18080/v1',
-    apiKeyEnv: 'BCIFLASH_API_KEY',
+    apiKeyEnv: 'BCILAB_FLASH_KEY',
+    apiKeyEnvFallbacks: ['BCIFLASH_API_KEY'],
     model: 'bcilab-flash',
-    defaultThinking: 'disabled',
-    defaultThinkingEnv: 'AACR_LLM_THINKING',
+    defaultReasoningEffort: 'high',
+    defaultReasoningEffortEnv: 'AACR_LLM_REASONING_EFFORT',
     defaultTemperature: 0.2,
     defaultTemperatureEnv: 'AACR_LLM_TEMPERATURE',
-    defaultMaxTokens: 3000,
+    defaultMaxTokens: 65536,
     defaultMaxTokensEnv: 'AACR_LLM_MAX_TOKENS',
-    timeout: 60_000,
+    timeout: 600_000,
+    timeoutEnv: 'BCIFLASH_TIMEOUT_MS',
+    defaultStream: true,
     maxConcurrentRequests: 3,
     maxConcurrentRequestsEnv: 'AACR_LLM_MAX_CONCURRENT_REQUESTS',
+    alwaysStagger: true,
+    staggerMinMs: 600,
+    staggerMaxMs: 1200,
+    perRequestRateLimitCooldown: true,
     rateLimitRetryBaseDelayMs: 10_000,
     rateLimitRetryMaxDelayMs: 10_000,
     rateLimitRetryMaxAttempts: -1,
     rateLimitRetryMaxAttemptsEnv: 'AACR_LLM_RATE_LIMIT_MAX_ATTEMPTS',
-    transientRetryMaxAttempts: 2,
+    transientRetryMaxAttempts: 5,
     transientRetryBaseDelayMs: 5_000,
     transientRetryMaxDelayMs: 30_000,
     inputCostPerMillionTokensEnv: 'BCIFLASH_INPUT_COST_PER_MILLION',
@@ -415,6 +462,7 @@ interface LLMRuntimeConfig {
   apiKey: string;
   model: string;
   thinking?: 'enabled' | 'disabled';
+  reasoningEffort?: LLMReasoningEffort;
   timeout: number;
   temperature: number;
   maxTokens: number;
@@ -431,7 +479,10 @@ interface LLMRuntimeConfig {
   inputCostPerMillionTokens?: number;
   outputCostPerMillionTokens?: number;
   disableAimdThrottle: boolean;
+  alwaysStagger: boolean;
+  perRequestRateLimitCooldown: boolean;
   retryGateway5xx: boolean;
+  stream: boolean;
 }
 
 declare module 'cordis' {
@@ -494,13 +545,34 @@ export class LLMService extends Service<LLMConfig> {
         throw new Error(`LLM 参数无效: thinking (${envName ?? 'configured value'})`);
       return value;
     };
+    const readReasoningEffort = (
+      configured: LLMReasoningEffort | undefined,
+      envName: string | undefined,
+    ): LLMReasoningEffort | undefined => {
+      const raw = envName && process.env[envName] !== undefined
+        ? process.env[envName].trim()
+        : configured;
+      if (raw === undefined || raw === '' || raw === 'none' || raw === 'disabled' || raw === 'off') {
+        return undefined;
+      }
+      if (raw !== 'low' && raw !== 'medium' && raw !== 'high') {
+        throw new Error(`LLM 参数无效: reasoningEffort (${envName ?? 'configured value'})`);
+      }
+      return raw;
+    };
 
-    // 读取 API Key：优先使用环境变量
+    // 读取 API Key：优先使用环境变量（支持备用环境变量回退）
     let apiKey: string;
-    if (runtimeConfig.apiKeyEnv) {
-      apiKey = process.env[runtimeConfig.apiKeyEnv] || '';
+    if (runtimeConfig.apiKeyEnv || runtimeConfig.apiKeyEnvFallbacks?.length) {
+      const envCandidates = [
+        ...(runtimeConfig.apiKeyEnv ? [runtimeConfig.apiKeyEnv] : []),
+        ...(runtimeConfig.apiKeyEnvFallbacks ?? []),
+      ];
+      apiKey = envCandidates
+        .map((envName) => process.env[envName]?.trim())
+        .find((val): val is string => Boolean(val)) ?? '';
       if (!apiKey) {
-        throw new Error(`环境变量 ${runtimeConfig.apiKeyEnv} 未设置或为空`);
+        throw new Error(`环境变量 ${envCandidates.join(' / ')} 未设置或为空`);
       }
     } else if (runtimeConfig.apiKey) {
       apiKey = runtimeConfig.apiKey;
@@ -515,6 +587,10 @@ export class LLMService extends Service<LLMConfig> {
       apiKey,
       model: runtimeConfig.model || 'deepseek-flash',
       thinking: readThinking(runtimeConfig.defaultThinking, runtimeConfig.defaultThinkingEnv),
+      reasoningEffort: readReasoningEffort(
+        runtimeConfig.defaultReasoningEffort,
+        runtimeConfig.defaultReasoningEffortEnv,
+      ),
       temperature: readNumber(
         runtimeConfig.defaultTemperature,
         runtimeConfig.defaultTemperatureEnv,
@@ -531,7 +607,7 @@ export class LLMService extends Service<LLMConfig> {
       ),
       timeout: readNumber(
         undefined,
-        'AACR_LLM_TIMEOUT_MS',
+        runtimeConfig.timeoutEnv ?? 'AACR_LLM_TIMEOUT_MS',
         runtimeConfig.timeout ?? 60000,
         'timeout',
         (value) => Number.isInteger(value) && value >= 1000,
@@ -598,8 +674,11 @@ export class LLMService extends Service<LLMConfig> {
       outputCostPerMillionTokens: readRate(runtimeConfig.outputCostPerMillionTokens, runtimeConfig.outputCostPerMillionTokensEnv),
       disableAimdThrottle:
         runtimeConfig.disableAimdThrottle ?? process.env.AACR_LLM_DISABLE_AIMD === '1',
+      alwaysStagger: runtimeConfig.alwaysStagger ?? false,
+      perRequestRateLimitCooldown: runtimeConfig.perRequestRateLimitCooldown ?? false,
       retryGateway5xx:
         runtimeConfig.retryGateway5xx ?? process.env.AACR_LLM_RETRY_5XX === '1',
+      stream: runtimeConfig.defaultStream ?? false,
     };
     if (
       !Number.isInteger(this.llmConfig.rateLimitRetryBaseDelayMs) ||
@@ -619,6 +698,7 @@ export class LLMService extends Service<LLMConfig> {
       this.llmConfig.aimdRecoverySuccesses,
       this.llmConfig.staggerMinMs,
       this.llmConfig.staggerMaxMs,
+      this.llmConfig.alwaysStagger,
     );
     this.requestCoordinator = shared.coordinator;
     this.coordinatorMemberId = shared.memberId;
@@ -661,6 +741,7 @@ export class LLMService extends Service<LLMConfig> {
   get experimentSettings(): {
     model: string;
     thinking?: 'enabled' | 'disabled';
+    reasoningEffort?: LLMReasoningEffort;
     temperature: number;
     maxTokens: number;
     rateLimitRetryPolicy: 'disabled' | 'fixed_delay_max_retries' | 'wait_until_recovered';
@@ -675,6 +756,7 @@ export class LLMService extends Service<LLMConfig> {
     return {
       model: this.llmConfig.model,
       thinking: this.llmConfig.thinking,
+      ...(this.llmConfig.reasoningEffort ? { reasoningEffort: this.llmConfig.reasoningEffort } : {}),
       temperature: this.llmConfig.temperature,
       maxTokens: this.llmConfig.maxTokens,
       rateLimitRetryPolicy:
@@ -727,13 +809,17 @@ export class LLMService extends Service<LLMConfig> {
     const externalWaitIntervals: Array<[number, number]> = [];
 
     try {
+      const reasoningEffort = request.reasoningEffort ?? this.llmConfig.reasoningEffort;
+      const useStream = request.stream ?? this.llmConfig.stream ?? false;
       const payload = {
         model: request.model || this.llmConfig.model,
         messages: request.messages,
         temperature: request.temperature ?? this.llmConfig.temperature,
         max_tokens: request.maxTokens ?? this.llmConfig.maxTokens,
-        stream: request.stream ?? false,
+        stream: useStream,
+        ...(useStream ? { stream_options: { include_usage: true } } : {}),
         ...(this.llmConfig.thinking ? { thinking: { type: this.llmConfig.thinking } } : {}),
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         ...(request.responseFormat ? { response_format: request.responseFormat } : {}),
       };
 
@@ -797,10 +883,29 @@ export class LLMService extends Service<LLMConfig> {
               this.llmConfig.rateLimitRetryBaseDelayMs * 2 ** Math.min(rateLimitRetries, 20),
               this.llmConfig.rateLimitRetryMaxDelayMs,
             );
-            // bcilite uses the operator's fixed retry interval, including gateway cooldown responses.
-            const cooldownMs = this.config.provider === 'bcilite'
+            // bcilite and per-request cooldown providers use the configured local retry interval instead of gateway 60s Retry-After.
+            const cooldownMs = this.config.provider === 'bcilite' || this.llmConfig.perRequestRateLimitCooldown
               ? Math.max(1_000, fallbackDelayMs)
               : Math.max(1_000, fallbackDelayMs, retryAfterMs ?? 0);
+            if (this.llmConfig.perRequestRateLimitCooldown) {
+              const jitteredCooldownMs = cooldownMs + Math.floor(Math.random() * 1_000);
+              rateLimitRetries++;
+              logger.warn('LLM 服务过载 (429)，单请求独立冷却后保持固定并发重试', {
+                status: response.status,
+                retry: rateLimitRetries,
+                effectiveMax: this.requestCoordinator.effectiveMaxConcurrentRequests,
+                configuredMax: this.requestCoordinator.maxConcurrentRequests,
+                waitMs: jitteredCooldownMs,
+                error: this.sanitizeErrorText(errorText).slice(0, 200),
+              });
+              releasePermit();
+              const retryWaitStartedAt = Date.now();
+              await this.waitForDuration(jitteredCooldownMs, operationController.signal);
+              const retryWaitEndedAt = Date.now();
+              rateLimitWaitMs += retryWaitEndedAt - retryWaitStartedAt;
+              externalWaitIntervals.push([attemptStartedAt, retryWaitEndedAt]);
+              continue;
+            }
             recordCoordinatorRateLimit(
               this.requestCoordinator,
               Date.now() + cooldownMs,
@@ -856,7 +961,12 @@ export class LLMService extends Service<LLMConfig> {
 
           recordCoordinatorSuccess(this.requestCoordinator);
 
-          const data = (await response.json()) as {
+          const contentType = (response.headers?.get?.('content-type') ?? '').toLowerCase();
+          const data = (
+            useStream && response.body && contentType.includes('text/event-stream')
+              ? await this.parseSseResponse(response)
+              : await response.json()
+          ) as {
             choices?: Array<{
               finish_reason?: string | null;
               message?: {
@@ -951,6 +1061,101 @@ export class LLMService extends Service<LLMConfig> {
     }
   }
 
+  private async parseSseResponse(response: Response): Promise<{
+    choices: Array<{
+      finish_reason?: string | null;
+      message: {
+        content: string;
+        reasoning_content?: string;
+        refusal?: string;
+      };
+    }>;
+    usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+    model: string;
+  }> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let reasoningContent = '';
+    let refusal = '';
+    let finishReason: string | null | undefined;
+    let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | undefined;
+    let model = this.llmConfig.model;
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payloadStr = line.slice(5).trim();
+      if (!payloadStr || payloadStr === '[DONE]') return;
+      let chunk: {
+        model?: string;
+        usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
+        choices?: Array<{
+          finish_reason?: string | null;
+          delta?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+            refusal?: string | null;
+          };
+          message?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+            refusal?: string | null;
+          };
+        }>;
+      };
+      try {
+        chunk = JSON.parse(payloadStr);
+      } catch {
+        return;
+      }
+      if (chunk.model) model = chunk.model;
+      if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (!choice) return;
+      if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+        finishReason = choice.finish_reason;
+      }
+      const delta = choice.delta ?? choice.message;
+      if (delta?.content) content += delta.content;
+      if (delta?.reasoning_content) reasoningContent += delta.reasoning_content;
+      if (delta?.refusal) refusal += delta.refusal;
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) processLine(line);
+      }
+      buffer += decoder.decode();
+      if (buffer) {
+        for (const line of buffer.split(/\r?\n/)) processLine(line);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return {
+      model,
+      usage,
+      choices: [
+        {
+          finish_reason: finishReason ?? null,
+          message: {
+            content,
+            ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
+            ...(refusal ? { refusal } : {}),
+          },
+        },
+      ],
+    };
+  }
+
   private async waitForRateLimitCooldown(signal: AbortSignal): Promise<void> {
     for (;;) {
       if (signal.aborted) throw new Error('LLM 请求已取消');
@@ -1004,6 +1209,10 @@ export class LLMService extends Service<LLMConfig> {
     ) {
       this.requestCoordinator.activeRequests++;
       this.requestCoordinator.peakActiveRequests = Math.max(this.requestCoordinator.peakActiveRequests, this.requestCoordinator.activeRequests);
+      if (this.requestCoordinator.alwaysStagger) {
+        const jitterMs = sampleStaggerMs(this.requestCoordinator.staggerMinMs, this.requestCoordinator.staggerMaxMs);
+        if (jitterMs > 0) this.requestCoordinator.nextDispatchAt = now + jitterMs;
+      }
       return Promise.resolve(createSharedPermit(this.requestCoordinator, scope));
     }
     return new Promise<() => void>((resolve, reject) => {
@@ -1066,7 +1275,7 @@ export class LLMService extends Service<LLMConfig> {
   async askDetailed(
     prompt: string,
     systemPrompt?: string,
-    options: Pick<LLMRequest, 'temperature' | 'maxTokens' | 'responseFormat'> = {}
+    options: Pick<LLMRequest, 'temperature' | 'maxTokens' | 'responseFormat' | 'reasoningEffort'> = {}
   ): Promise<LLMResponse> {
     const messages: LLMRequest['messages'] = [];
 

@@ -85,32 +85,6 @@ Return STRICT JSON ONLY:
   ]
 }`;
 
-export const PASS2_HUNTER_SYSTEM_PROMPT = `You are a specialist second-pass Pull Request auditor (adversarial & cross-file perspective).
-A first-pass review returned 0 findings for this high-risk file. Perform a focused deep audit specifically for subtle defects that first-pass reviewers frequently miss:
-1. Cross-file contract drift: compare every modified call, parameter, return shape, and field key against the PR Cross-File Change Map and cross-file dependency/caller snippets.
-2. Deleted guards & negative paths: check whether removed lines dropped a null/auth/bounds check, error return, lock release, or rollback.
-3. Subtle logic traps: inverted boolean flags, falsy-zero/empty-string handling, wrong fallback sentinel, off-by-one/slice bounds, partial failure leaving inconsistent state.
-4. Concurrency & security: TOCTOU races, unsynchronized shared state, permission/scope bypass, unvalidated external input.
-
-Only report concrete defects evidenced directly in the code (anchored to the Target File with verbatim evidence). If the file is truly bug-free after this deep audit, return {"findings":[]}.
-
-Return STRICT JSON ONLY:
-{
-  "findings": [
-    {
-      "category": "bug|security|concurrency|data|api|perf|test_gap|doc_defect",
-      "severity": "critical|error|warning",
-      "line": 42,
-      "endLine": 42,
-      "message": "Concise 1-sentence defect title",
-      "description": "Concrete failure scenario and exact trigger condition",
-      "evidence": "exact verbatim line(s) from the supplied Target File without +/- or line-number prefixes",
-      "suggestion": "Concrete fix",
-      "confidence": 0.80
-    }
-  ]
-}`;
-
 interface BrainFindingRaw {
   category?: string;
   severity?: string;
@@ -173,10 +147,10 @@ export interface ReviewBrainContext extends AgentContext {
   dualSystemSpec?: DualSystemSpec;
   /** Override hunter mode ('precision' vs 'high-recall'). */
   hunterMode?: 'precision' | 'high-recall';
-  /** Review pass number (1 = primary hunter, 2 = conditional recall_audit adversarial sweep). */
-  reviewPass?: 1 | 2;
   /** Compact PR-wide cross-file change map injected into every active file. */
   prChangeMap?: string;
+  /** Compact sibling PR diffs for small/medium PRs (supporting context only). */
+  prHolisticDiff?: string;
 }
 
 declare module 'cordis' {
@@ -204,12 +178,11 @@ export class ReviewBrainAgent extends BaseAgent {
   protected async analyzeWithMetrics(context: ReviewBrainContext): Promise<AgentAnalysisOutput> {
     const spec = context.dualSystemSpec;
     const hunterMode = context.hunterMode ?? spec?.hunterMode ?? 'precision';
-    const reviewPass = context.reviewPass ?? 1;
     const promptVersion = spec
-      ? `brain-spec:${spec.version}:${hunterMode}:p${reviewPass}`
-      : `brain-default:${hunterMode}:p${reviewPass}`;
-    const systemPrompt = this.buildSystemPrompt(spec, hunterMode, reviewPass);
-    const userPrompt = this.buildUserPrompt(context, spec, hunterMode, reviewPass);
+      ? `brain-spec:${spec.version}:${hunterMode}`
+      : `brain-default:${hunterMode}`;
+    const systemPrompt = this.buildSystemPrompt(spec, hunterMode);
+    const userPrompt = this.buildUserPrompt(context, spec, hunterMode);
     const contextTrace = traceContext(context);
     const metrics: LLMCallMetrics[] = [];
     let previousResponse: LLMResponse | undefined;
@@ -269,12 +242,9 @@ export class ReviewBrainAgent extends BaseAgent {
   private buildSystemPrompt(
     spec: DualSystemSpec | undefined,
     hunterMode: 'precision' | 'high-recall',
-    reviewPass: 1 | 2,
   ): string {
     let basePrompt: string;
-    if (reviewPass === 2) {
-      basePrompt = PASS2_HUNTER_SYSTEM_PROMPT;
-    } else if (hunterMode === 'high-recall') {
+    if (hunterMode === 'high-recall') {
       basePrompt =
         spec?.brainSystemPrompt && spec.brainSystemPrompt !== DEFAULT_BRAIN_SYSTEM_PROMPT
           ? spec.brainSystemPrompt
@@ -302,20 +272,19 @@ export class ReviewBrainAgent extends BaseAgent {
     context: ReviewBrainContext,
     spec: DualSystemSpec | undefined,
     hunterMode: 'precision' | 'high-recall',
-    reviewPass: 1 | 2,
   ): string {
     const header = [
       context.prTitle ? `Pull Request Title: ${context.prTitle}` : undefined,
       `Target File: ${context.relativePath}`,
-      reviewPass === 2
-        ? 'Audit Pass: 2 (Focused second-pass check on empty Pass-1 high-risk file)'
-        : undefined,
       hunterMode === 'high-recall'
         ? undefined
         : `Max concrete findings for this file: ${spec?.maxFindingsPerFile ?? 5}`,
-      context.prChangeMap ? `\n${context.prChangeMap}` : undefined,
       '',
       renderContext(context),
+      context.prChangeMap ? `\n${context.prChangeMap}` : undefined,
+      context.prHolisticDiff
+        ? `\n[SUPPORTING SIBLING PR DIFFS — DO NOT ANCHOR LINE NUMBERS HERE]\n${context.prHolisticDiff}\n[END SUPPORTING SIBLING PR DIFFS]`
+        : undefined,
     ]
       .filter((x) => x !== undefined)
       .join('\n');

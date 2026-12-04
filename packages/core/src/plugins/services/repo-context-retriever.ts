@@ -11,6 +11,7 @@
  *   3. Bounded same-module Cross-File Callers (`kind: 'caller'`)
  */
 
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { basename, dirname, extname, posix } from 'node:path';
@@ -52,12 +53,16 @@ const EXT_FAMILIES: Record<string, string[]> = {
   '.go': ['.go'],
   '.rb': ['.rb'],
   '.java': ['.java'],
+  '.css': ['.css', '.scss', '.less'],
+  '.scss': ['.scss', '.css', '.less'],
+  '.less': ['.less', '.css', '.scss'],
 };
 
 export interface RepoContextRetrieveParams {
   repoBarePath: string;
   prHeadRef: string;
   fileChange: GitFileChange;
+  retrievalProfile?: 'bare' | 'v3' | 'v4';
   maxHeadFileChars?: number;
   maxCrossFileSnippets?: number;
   maxCrossFileChars?: number;
@@ -202,6 +207,8 @@ export function buildPrChangeMap(
   diff: GitDiffInfo,
   targetFilePath?: string,
   maxChars = 2400,
+  maxFiles = 24,
+  maxSigsPerFile = 2,
 ): string {
   const nonTrivial = diff.files.filter(
     (f) => !SKIP_SEARCH_FILE_RE.test(f.path) && (f.additions > 0 || f.deletions > 0),
@@ -220,13 +227,13 @@ export function buildPrChangeMap(
     ...nonTrivial.filter((f) => f.path === targetFilePath),
   ];
 
-  for (const f of ordered.slice(0, 24)) {
+  for (const f of ordered.slice(0, maxFiles)) {
     const syms = extractDiffSymbols(f, 4);
     const sigLines = (f.diff ?? '')
       .split('\n')
       .filter((l) => sigRe.test(l) && !l.startsWith('+++'))
       .map((l) => l.slice(1).trim().replace(/\s+/g, ' ').slice(0, 90))
-      .slice(0, 2);
+      .slice(0, maxSigsPerFile);
     const marker = f.path === targetFilePath ? ' [TARGET]' : '';
     const symPart = syms.length ? ` symbols=[${syms.join(', ')}]` : '';
     const sigPart = sigLines.length ? ` | ${sigLines.join(' ; ')}` : '';
@@ -237,6 +244,49 @@ export function buildPrChangeMap(
   }
 
   return lines.length > 1 ? lines.join('\n') : '';
+}
+
+/**
+ * Build a compact holistic sibling-PR diff view for small PRs (2..6 files, <= 24K total diff chars)
+ * so every file reviewer sees sibling changes without diluting attention on medium/large PRs.
+ */
+export function buildHolisticPrSiblingContext(
+  diff: GitDiffInfo,
+  targetFilePath: string,
+  maxTotalPrChars = 24_000,
+  maxSiblingDiffChars = 8_000,
+  maxFiles = 6,
+): string {
+  const nonTrivial = diff.files.filter(
+    (f) => !SKIP_SEARCH_FILE_RE.test(f.path) && (f.additions > 0 || f.deletions > 0),
+  );
+  if (nonTrivial.length < 2 || nonTrivial.length > maxFiles) return '';
+
+  const totalChars = nonTrivial.reduce((sum, f) => sum + (f.diff?.length ?? 0), 0);
+  if (totalChars > maxTotalPrChars) return '';
+
+  const testRe = /(?:_test\.|\.test\.|\.spec\.|\/tests?\/|\/specs?\/)/i;
+  const isTargetTest = testRe.test(targetFilePath);
+
+  const chunks: string[] = [];
+  let used = 0;
+  for (const f of nonTrivial) {
+    if (f.path === targetFilePath || !f.diff) continue;
+    if (!isTargetTest && testRe.test(f.path)) continue;
+    const block = f.diff.trim();
+    if (!block) continue;
+    if (used + block.length + 2 > maxSiblingDiffChars) {
+      const remaining = maxSiblingDiffChars - used - 24;
+      if (remaining > 200) {
+        chunks.push(block.slice(0, remaining) + '\n... (truncated)');
+      }
+      break;
+    }
+    chunks.push(block);
+    used += block.length + 2;
+  }
+
+  return chunks.join('\n\n');
 }
 
 /**
@@ -364,13 +414,78 @@ export function extractDiffSymbols(fileChange: GitFileChange, maxSymbols = 8): s
     .map(([sym]) => sym);
 }
 
+const RUBY_BUILTIN_CONSTANTS = new Set([
+  'String', 'Integer', 'Float', 'Array', 'Hash', 'Symbol', 'Struct', 'OpenStruct',
+  'StandardError', 'RuntimeError', 'ArgumentError', 'TypeError', 'NameError', 'KeyError',
+  'ActiveRecord', 'ApplicationRecord', 'ApplicationController', 'ApplicationJob', 'ApplicationMailer',
+  'ActionController', 'ActiveSupport', 'ActionDispatch', 'ActiveModel', 'ActiveJob',
+  'Rails', 'JSON', 'YAML', 'Time', 'Date', 'DateTime', 'File', 'Dir', 'IO', 'ENV',
+  'Regexp', 'Set', 'Enumerable', 'Comparable', 'Kernel', 'Object', 'BasicObject', 'Module', 'Class',
+]);
+
+const BASE_TYPE_BUILTINS = new Set([
+  'object', 'ABC', 'Exception', 'BaseException', 'ValueError', 'TypeError', 'RuntimeError',
+  'Enum', 'IntEnum', 'StrEnum', 'BaseModel', 'Generic', 'Protocol', 'TypedDict', 'NamedTuple',
+  'Error', 'Object', 'Serializable', 'Cloneable', 'Comparable', 'Runnable', 'Callable',
+  'Component', 'PureComponent', 'EventEmitter', 'Record', 'Partial', 'Required', 'Readonly',
+]);
+
 /**
- * Parse raw import / include / require specifiers from a source file across TS/JS, Python, Go, Ruby, Java.
+ * Extract inherited base classes and implemented interfaces for Python, Java, and TS/JS.
  */
-export function extractImportSpecifiers(filePath: string, content: string): string[] {
+export function extractBaseTypeSpecifiers(filePath: string, content: string): string[] {
+  const ext = extname(filePath).toLowerCase();
+  const bases = new Set<string>();
+  const addBase = (raw: string) => {
+    const clean = raw.replace(/<[\s\S]*>/g, '').trim();
+    const tail = clean.split('.').pop()?.trim() ?? '';
+    if (!tail || tail.length < 3 || BASE_TYPE_BUILTINS.has(tail)) return;
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tail)) bases.add(tail);
+  };
+
+  if (ext === '.py') {
+    for (const m of content.matchAll(/^\s*class\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]+)\)\s*:/gm)) {
+      for (const part of m[1].split(',')) {
+        const cleaned = part.replace(/metaclass\s*=.*$/, '').trim();
+        if (cleaned) addBase(cleaned);
+      }
+    }
+  } else if (ext === '.java') {
+    for (const m of content.matchAll(/\b(?:class|interface)\s+[A-Za-z_][A-Za-z0-9_<>]*\s+(?:extends\s+([^{]+?))?(?:\s+implements\s+([^{]+?))?\s*\{/g)) {
+      if (m[1]) {
+        for (const p of m[1].split(',')) addBase(p);
+      }
+      if (m[2]) {
+        for (const p of m[2].split(',')) addBase(p);
+      }
+    }
+  } else if (['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts'].includes(ext)) {
+    for (const m of content.matchAll(/\b(?:class|interface)\s+[A-Za-z_][A-Za-z0-9_<>]*\s+(?:extends\s+([^{]+?))?(?:\s+implements\s+([^{]+?))?\s*\{/g)) {
+      if (m[1]) {
+        for (const p of m[1].split(',')) addBase(p);
+      }
+      if (m[2]) {
+        for (const p of m[2].split(',')) addBase(p);
+      }
+    }
+  }
+
+  return [...bases].slice(0, 12);
+}
+
+/**
+ * Parse raw import / include / require specifiers from a source file across TS/JS, Python, Go, Ruby, Java, and CSS/SCSS.
+ */
+export function extractImportSpecifiers(
+  filePath: string,
+  content: string,
+  maxSpecs = 24,
+  includeRailsAutoload = false,
+): string[] {
   const ext = extname(filePath).toLowerCase();
   const specs = new Set<string>();
-  const head = content.split('\n').slice(0, 140).join('\n');
+  const headLines = ext === '.rb' && includeRailsAutoload ? 500 : 140;
+  const head = content.split('\n').slice(0, headLines).join('\n');
 
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) {
     for (const m of head.matchAll(/(?:import|export)\s+(?:[\s\S]{1,200}?\s+from\s+)?['"]([^'"]+)['"]/g)) {
@@ -397,13 +512,33 @@ export function extractImportSpecifiers(filePath: string, content: string): stri
     for (const m of head.matchAll(/^\s*(?:include|extend|prepend)\s+([A-Z][A-Za-z0-9_:]+)/gm)) {
       specs.add(m[1]);
     }
+    if (includeRailsAutoload) {
+      for (const m of head.matchAll(/^\s*class\s+[A-Z][A-Za-z0-9_:]*\s*<\s*([A-Z][A-Za-z0-9_:]+)/gm)) {
+        if (!RUBY_BUILTIN_CONSTANTS.has(m[1])) specs.add(m[1]);
+      }
+      for (const m of head.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)+)\b/g)) {
+        const rootConst = m[1].split('::')[0];
+        if (!RUBY_BUILTIN_CONSTANTS.has(m[1]) && !RUBY_BUILTIN_CONSTANTS.has(rootConst)) {
+          specs.add(m[1]);
+        }
+      }
+      for (const m of head.matchAll(/\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9_]*)\b/g)) {
+        if (!RUBY_BUILTIN_CONSTANTS.has(m[1])) {
+          specs.add(m[1]);
+        }
+      }
+    }
   } else if (ext === '.java') {
     for (const m of head.matchAll(/^\s*import\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;/gm)) {
       specs.add(m[1]);
     }
+  } else if (['.css', '.scss', '.less'].includes(ext)) {
+    for (const m of head.matchAll(/@(?:import|use|forward)\s+['"]([^'"]+)['"]/g)) {
+      specs.add(m[1]);
+    }
   }
 
-  return [...specs].slice(0, 24);
+  return [...specs].slice(0, maxSpecs);
 }
 
 function camelToSnake(name: string): string {
@@ -480,10 +615,14 @@ export function resolveImportedFiles(
       if (hit && tryAdd(hit)) continue;
     }
 
-    // 4. Ruby CamelCase module/class or require path
+    // 4. Ruby CamelCase module/class or require path (prefer app/ and lib/ over spec/test)
     if (ext === '.rb') {
       const snake = `${camelToSnake(spec).replace(/\.rb$/, '')}.rb`;
-      const hit = treeFiles.find((f) => !seen.has(f) && (f === snake || f.endsWith(`/${snake}`)));
+      const matches = treeFiles.filter((f) => !seen.has(f) && (f === snake || f.endsWith(`/${snake}`)));
+      const hit =
+        matches.find((f) => (f.startsWith('app/') || f.startsWith('lib/')) && !/(?:^|\/)(?:spec|test)\//.test(f)) ??
+        matches.find((f) => !/(?:^|\/)(?:spec|test)\//.test(f)) ??
+        matches[0];
       if (hit && tryAdd(hit)) continue;
     }
 
@@ -563,6 +702,53 @@ function buildLineWindows(
     }
   }
   return budgeted;
+}
+
+/**
+ * Build a compact symbol-outline snippet for large files so reviewers can see
+ * duplicate definitions or other class methods outside local hunk windows.
+ */
+export function buildFileOutlineSnippet(
+  filePath: string,
+  content: string,
+  revision: string,
+  maxChars = 4000,
+): ContextSnippet | undefined {
+  const lines = sourceLines(content);
+  if (lines.length === 0) return undefined;
+
+  const outlineRe = /^\s*(?:export\s+)?(?:async\s+)?(?:class|interface|type|enum|struct|module|def|func|function|public|private|protected)\b/;
+  const entries: string[] = [];
+  let used = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || !outlineRe.test(lines[i])) continue;
+    const entry = `L${i + 1}: ${trimmed.slice(0, 120)}`;
+    if (used + entry.length + 1 > maxChars) break;
+    entries.push(entry);
+    used += entry.length + 1;
+  }
+  if (entries.length === 0) return undefined;
+
+  const outlineText = entries.join('\n');
+  const contentHash = createHash('sha256').update(outlineText).digest('hex');
+  return {
+    id: `outline:${filePath}:head:1-${lines.length}:${contentHash.slice(0, 12)}`,
+    kind: 'file',
+    content: outlineText,
+    reason: {
+      code: 'file-outline',
+      detail: `Class/method signature outline of \`${filePath}\` (${entries.length} declarations across ${lines.length} lines)`,
+    },
+    source: {
+      path: filePath,
+      side: 'head',
+      revision,
+      startLine: 1,
+      endLine: lines.length,
+      contentHash,
+    },
+  };
 }
 
 /**
@@ -709,28 +895,37 @@ export class RepoContextRetrieverService extends Service {
 
   async retrieveForFile(params: RepoContextRetrieveParams): Promise<RepoContextRetrieveResult> {
     const startedAt = Date.now();
+    const retrievalProfile = params.retrievalProfile ?? 'v4';
+    const isV4 = retrievalProfile === 'v4';
     const {
       repoBarePath,
       prHeadRef,
       fileChange,
-      maxHeadFileChars = 12_000,
-      maxCrossFileSnippets = 4,
-      maxCrossFileChars = 8_000,
+      maxHeadFileChars = isV4 ? 24_000 : 12_000,
+      maxCrossFileSnippets = isV4 ? 6 : 4,
+      maxCrossFileChars = isV4 ? 14_000 : 8_000,
     } = params;
+    const fullFileLineLimit = isV4 ? 650 : 320;
+    const windowRadius = isV4 ? 65 : 45;
+    const symbolWindowRadius = isV4 ? 25 : 18;
+    const defaultDepEndLine = isV4 ? 60 : 45;
+    const callerBefore = isV4 ? 15 : 10;
+    const callerAfter = isV4 ? 20 : 12;
+    const depQuota = isV4 ? Math.min(4, maxCrossFileSnippets) : Math.min(2, maxCrossFileSnippets);
 
     const snippets: ContextSnippet[] = [];
     const diagnostics: string[] = [];
-    const symbolsExtracted = extractDiffSymbols(fileChange, 8);
+    const symbolsExtracted = extractDiffSymbols(fileChange, isV4 ? 16 : 8);
     let headFileIncluded = false;
     let crossFileCount = 0;
 
-    // 1. Full modified head file (or bounded windows around hunks)
+    // 1. Full modified head file (or bounded windows around hunks + file outline for huge files)
     let headContent: string | null = null;
     if (fileChange.type !== 'deleted') {
       headContent = await this.readBlob(repoBarePath, prHeadRef, fileChange.path);
       if (headContent) {
         const lines = sourceLines(headContent);
-        if (lines.length <= 320 && headContent.length <= maxHeadFileChars) {
+        if (lines.length <= fullFileLineLimit && headContent.length <= maxHeadFileChars) {
           const fullSnip = snippet(
             fileChange.path,
             headContent,
@@ -748,7 +943,7 @@ export class RepoContextRetrieverService extends Service {
           const windows = buildLineWindows(
             fileChange.changedLines,
             lines.length,
-            45,
+            windowRadius,
             maxHeadFileChars,
             lines,
           );
@@ -770,13 +965,19 @@ export class RepoContextRetrieverService extends Service {
               headFileIncluded = true;
             }
           }
+          if (isV4) {
+            const outlineSnip = buildFileOutlineSnippet(fileChange.path, headContent, prHeadRef, 4000);
+            if (outlineSnip) snippets.push(outlineSnip);
+          }
         }
       } else {
         diagnostics.push(`head blob unavailable for ${fileChange.path} @ ${prHeadRef}`);
       }
     }
 
-    const { files: treeFiles, set: treeSet } = await this.listTreeFiles(repoBarePath, prHeadRef);
+    const { files: treeFiles, set: treeSet } = retrievalProfile === 'bare'
+      ? { files: [], set: new Set<string>() }
+      : await this.listTreeFiles(repoBarePath, prHeadRef);
     if (treeFiles.length === 0) {
       return {
         snippets,
@@ -791,29 +992,110 @@ export class RepoContextRetrieverService extends Service {
     let usedCrossChars = 0;
     const includedCrossFiles = new Set<string>([fileChange.path]);
 
-    // 2. Imported Callee / Dependency definitions
+    // 2. Imported Callee / Dependency definitions (with V4 Base-Class/Interface priority + Go same-package siblings)
     if (headContent && crossFileCount < maxCrossFileSnippets) {
-      const importSpecs = extractImportSpecifiers(fileChange.path, headContent);
-      const depFiles = resolveImportedFiles(fileChange.path, importSpecs, treeFiles, treeSet, 4);
+      const importSpecs = extractImportSpecifiers(
+        fileChange.path,
+        headContent,
+        isV4 ? 48 : 24,
+        isV4,
+      );
+      const depFiles = resolveImportedFiles(
+        fileChange.path,
+        importSpecs,
+        treeFiles,
+        treeSet,
+        isV4 ? 10 : 4,
+      );
 
+      // V4: Prioritize inherited base classes / interfaces (Python/Java/TS)
+      const baseTypes = isV4 ? extractBaseTypeSpecifiers(fileChange.path, headContent) : [];
+      const baseTypeSet = new Set(baseTypes);
+      const prioritizedDeps: Array<{ path: string; isBase: boolean }> = [];
+      const seenDep = new Set<string>();
+      if (baseTypes.length > 0) {
+        const ext = extname(fileChange.path).toLowerCase();
+        for (const depPath of depFiles) {
+          const baseName = basename(depPath, extname(depPath));
+          if (baseTypeSet.has(baseName) || baseTypes.some((bt) => depPath.includes(`/${bt}.`))) {
+            seenDep.add(depPath);
+            prioritizedDeps.push({ path: depPath, isBase: true });
+          }
+        }
+        // Fallback: if base type wasn't in import-resolved files, search tree by filename
+        for (const bt of baseTypes) {
+          if (prioritizedDeps.length >= 3) break;
+          const match = treeFiles.find(
+            (f) => !seenDep.has(f) && !includedCrossFiles.has(f) && extname(f).toLowerCase() === ext && basename(f, ext) === bt,
+          );
+          if (match) {
+            seenDep.add(match);
+            prioritizedDeps.push({ path: match, isBase: true });
+          }
+        }
+      }
       for (const depPath of depFiles) {
-        if (crossFileCount >= Math.min(2, maxCrossFileSnippets) || usedCrossChars >= maxCrossFileChars) break;
+        if (!seenDep.has(depPath)) {
+          seenDep.add(depPath);
+          prioritizedDeps.push({ path: depPath, isBase: false });
+        }
+      }
+
+      for (const { path: depPath, isBase } of prioritizedDeps) {
+        if (crossFileCount >= depQuota || usedCrossChars >= maxCrossFileChars) break;
         const depContent = await this.readBlob(repoBarePath, prHeadRef, depPath);
         if (!depContent) continue;
-        const win = findSymbolWindow(depContent, symbolsExtracted, 18);
+        const searchSyms = isBase ? [...baseTypes, ...symbolsExtracted] : symbolsExtracted;
+        const win = findSymbolWindow(depContent, searchSyms, symbolWindowRadius);
         const depLines = sourceLines(depContent);
         const startLine = win?.startLine ?? 1;
-        const endLine = win?.endLine ?? Math.min(depLines.length, 45);
+        const endLine = win?.endLine ?? Math.min(depLines.length, defaultDepEndLine);
+        const unresolvedNotes: string[] = [];
+        if (
+          isV4 &&
+          !/[/\\](?:__init__\.py|index\.[jt]sx?)$/i.test(depPath) &&
+          !/export\s+\*\s+from\b|__all__\s*=|\bimport\s+\*/.test(depContent)
+        ) {
+          const depSingleSet = new Set([depPath]);
+          const depSingleList = [depPath];
+          const pyFromRe = /^\s*from\s+([.\w]+)\s+import\s+([^\n#;]+)/gm;
+          for (const m of headContent.matchAll(pyFromRe)) {
+            const modSpec = m[1];
+            if (resolveImportedFiles(fileChange.path, [modSpec], depSingleList, depSingleSet, 1).length === 0) continue;
+            for (const rawSym of m[2].replace(/[()]/g, '').split(',')) {
+              const sym = rawSym.trim().split(/\s+as\s+/)[0]?.trim();
+              if (!sym || sym === '*' || sym.length < 3) continue;
+              if (!new RegExp(`\\b${sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(depContent)) {
+                unresolvedNotes.push(`[UNRESOLVED IMPORT SYMBOL] "${sym}" imported by ${fileChange.path} was not found in resolved local file ${depPath}.`);
+              }
+            }
+          }
+          const jsImportRe = /^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/gm;
+          for (const m of headContent.matchAll(jsImportRe)) {
+            const modSpec = m[2];
+            if (resolveImportedFiles(fileChange.path, [modSpec], depSingleList, depSingleSet, 1).length === 0) continue;
+            for (const rawSym of m[1].split(',')) {
+              const sym = rawSym.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]?.trim();
+              if (!sym || sym.length < 3) continue;
+              if (!new RegExp(`\\b${sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(depContent)) {
+                unresolvedNotes.push(`[UNRESOLVED IMPORT SYMBOL] "${sym}" imported by ${fileChange.path} was not found in resolved local file ${depPath}.`);
+              }
+            }
+          }
+        }
+        const unresolvedSuffix = unresolvedNotes.length > 0 ? ` | ${unresolvedNotes.slice(0, 3).join(' ')}` : '';
         const depSnip = snippet(
           depPath,
           depContent,
           { side: 'head', revision: prHeadRef },
           'dependency',
           {
-            code: 'imported-callee',
-            detail: win
-              ? `Imported dependency defining/referencing \`${win.symbol}\``
-              : `Imported dependency header of \`${fileChange.path}\``,
+            code: isBase ? 'base-class-contract' : 'imported-callee',
+            detail: (isBase
+              ? `Base class/interface contract \`${win?.symbol ?? basename(depPath)}\` for \`${fileChange.path}\``
+              : win
+                ? `Imported dependency defining/referencing \`${win.symbol}\``
+                : `Imported dependency header of \`${fileChange.path}\``) + unresolvedSuffix,
           },
           startLine,
           endLine,
@@ -826,12 +1108,62 @@ export class RepoContextRetrieverService extends Service {
           crossFileCount++;
         }
       }
+
+      // V4: Go same-package sibling files (excluding _test.go)
+      if (isV4 && extname(fileChange.path).toLowerCase() === '.go' && crossFileCount < depQuota && usedCrossChars < maxCrossFileChars) {
+        const goDir = dirname(fileChange.path).replace(/\\/g, '/');
+        const goSiblings = treeFiles.filter(
+          (f) =>
+            !includedCrossFiles.has(f) &&
+            dirname(f).replace(/\\/g, '/') === goDir &&
+            f.endsWith('.go') &&
+            !f.endsWith('_test.go'),
+        );
+        if (goSiblings.length > 0) {
+          const goPool: Array<{ path: string; content: string }> = [];
+          for (const sibPath of goSiblings.slice(0, 12)) {
+            const sibContent = await this.readBlob(repoBarePath, prHeadRef, sibPath);
+            if (sibContent) goPool.push({ path: sibPath, content: sibContent });
+          }
+          const rankedGo = rankCandidatesBM25(
+            `${fileChange.path} ${symbolsExtracted.join(' ')}`,
+            goPool.map((g) => ({ item: g, text: `${g.path}\n${g.content.slice(0, 3000)}` })),
+            3,
+          );
+          for (const { item: sib } of rankedGo) {
+            if (crossFileCount >= depQuota || usedCrossChars >= maxCrossFileChars) break;
+            const win = findSymbolWindow(sib.content, symbolsExtracted, symbolWindowRadius);
+            const sibLines = sourceLines(sib.content);
+            const startLine = win?.startLine ?? 1;
+            const endLine = win?.endLine ?? Math.min(sibLines.length, defaultDepEndLine);
+            const goSnip = snippet(
+              sib.path,
+              sib.content,
+              { side: 'head', revision: prHeadRef },
+              'dependency',
+              {
+                code: 'go-same-package',
+                detail: `Same-package Go sibling file of \`${fileChange.path}\``,
+              },
+              startLine,
+              endLine,
+              win?.symbol,
+            );
+            if (goSnip && usedCrossChars + goSnip.content.length <= maxCrossFileChars) {
+              snippets.push(goSnip);
+              includedCrossFiles.add(sib.path);
+              usedCrossChars += goSnip.content.length;
+              crossFileCount++;
+            }
+          }
+        }
+      }
     }
 
     // 3. Bounded same-module Cross-File Callers via scoped `git grep`
     if (symbolsExtracted.length > 0 && crossFileCount < maxCrossFileSnippets && usedCrossChars < maxCrossFileChars) {
       const siblingFiles = selectBoundedSiblingFiles(fileChange.path, treeFiles, includedCrossFiles, 30);
-      const querySymbols = symbolsExtracted.slice(0, 5);
+      const querySymbols = symbolsExtracted.slice(0, isV4 ? 8 : 5);
       if (siblingFiles.length > 0 && querySymbols.length > 0) {
         const grepArgs = ['grep', '-n', '-I', '-F'];
         for (const sym of querySymbols) {
@@ -869,8 +1201,8 @@ export class RepoContextRetrieverService extends Service {
           const callerContent = await this.readBlob(repoBarePath, prHeadRef, callerPath);
           if (!callerContent) continue;
           const callerLines = sourceLines(callerContent);
-          const startLine = Math.max(1, hit.line - 10);
-          const endLine = Math.min(callerLines.length, hit.line + 12);
+          const startLine = Math.max(1, hit.line - callerBefore);
+          const endLine = Math.min(callerLines.length, hit.line + callerAfter);
           const callerSnip = snippet(
             callerPath,
             callerContent,
@@ -1227,9 +1559,31 @@ export class RepoContextRetrieverService extends Service {
   }
 
   /**
-   * V3 Gray-Zone 1-Hop Deterministic Verification Tool (<150ms, 0 LLM tokens):
-   * Given a gray-zone candidate finding, extracts referenced external symbols and fetches
-   * up to `maxItems` (default 2) verbatim cross-file definitions/callers via local git.
+   * Read a line-numbered local code window (±radius lines around target `line`) from PR head.
+   */
+  async readLocalCodeWindow(
+    repoBarePath: string,
+    prHeadRef: string,
+    filePath: string,
+    line: number,
+    radius = 25,
+  ): Promise<string | undefined> {
+    const content = await this.readBlob(repoBarePath, prHeadRef, filePath);
+    if (!content) return undefined;
+    const lines = sourceLines(content);
+    if (lines.length === 0) return undefined;
+    const start = Math.max(1, line - radius);
+    const end = Math.min(lines.length, line + radius);
+    return lines
+      .slice(start - 1, end)
+      .map((l, idx) => `${start + idx} | ${l}`)
+      .join('\n');
+  }
+
+  /**
+   * V4 1-Hop Deterministic Verification Tool (<150ms, 0 LLM tokens):
+   * Extracts referenced external symbols & base types from a candidate finding and fetches
+   * up to `maxItems` (default 4) verbatim cross-file definitions/callers via local git.
    */
   async lookupSymbolEvidence(params: {
     finding: ReviewFinding;
@@ -1237,15 +1591,25 @@ export class RepoContextRetrieverService extends Service {
     repoBarePath?: string;
     prHeadRef?: string;
     maxItems?: number;
+    windowRadius?: number;
+    maxExcerptChars?: number;
   }): Promise<SymbolEvidenceItem[]> {
-    const { finding, diff, repoBarePath, prHeadRef, maxItems = 2 } = params;
+    const {
+      finding,
+      diff,
+      repoBarePath,
+      prHeadRef,
+      maxItems = 4,
+      windowRadius = 18,
+      maxExcerptChars = 1400,
+    } = params;
     const NON_CODE_OR_MIGRATION_RE =
-      /\.(?:sql|md|mdx|txt|rst|json|ya?ml|toml|css|scss|less|svg|po|pot|html|xml|prisma|lock)$/i;
+      /\.(?:sql|md|mdx|txt|rst|json|ya?ml|toml|svg|po|pot|html|xml|prisma|lock)$/i;
     if (NON_CODE_OR_MIGRATION_RE.test(finding.file) || /(?:^|\/)migrations?\//i.test(finding.file)) {
       return [];
     }
 
-    const symbols = extractFindingSymbols(finding, 4);
+    const symbols = extractFindingSymbols(finding, 6);
     if (symbols.length === 0) return [];
 
     const results: SymbolEvidenceItem[] = [];
@@ -1255,7 +1619,7 @@ export class RepoContextRetrieverService extends Service {
       re: new RegExp(`\\b${sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`),
     }));
 
-    // 1. Instant check across same-PR sibling code files (word-boundary match + tight ±8-line window)
+    // 1. Instant check across same-PR sibling code files (word-boundary match + ±10-line window)
     for (const sib of diff.files) {
       if (results.length >= maxItems) break;
       if (
@@ -1282,9 +1646,9 @@ export class RepoContextRetrieverService extends Service {
         }
       }
       if (hitIdx < 0) continue;
-      const winStart = Math.max(0, hitIdx - 6);
-      const winEnd = Math.min(diffLines.length, hitIdx + 10);
-      const excerpt = diffLines.slice(winStart, winEnd).join('\n').slice(0, 520);
+      const winStart = Math.max(0, hitIdx - 8);
+      const winEnd = Math.min(diffLines.length, hitIdx + 14);
+      const excerpt = diffLines.slice(winStart, winEnd).join('\n').slice(0, maxExcerptChars);
       if (excerpt.trim()) {
         seenFiles.add(sib.path);
         results.push({
@@ -1302,23 +1666,25 @@ export class RepoContextRetrieverService extends Service {
       return results;
     }
 
-    // 2. Bounded bare-repo lookup: imports first, then scoped sibling git grep
+    // 2. Bounded bare-repo lookup: base types & imports first, then scoped sibling git grep
     const { files: treeFiles, set: treeSet } = await this.listTreeFiles(repoBarePath, prHeadRef);
     if (treeFiles.length === 0) return results;
 
     const headContent = await this.readBlob(repoBarePath, prHeadRef, finding.file);
     if (headContent) {
-      const importSpecs = extractImportSpecifiers(finding.file, headContent);
-      const depFiles = resolveImportedFiles(finding.file, importSpecs, treeFiles, treeSet, 4);
+      const importSpecs = extractImportSpecifiers(finding.file, headContent, 48, true);
+      const baseTypes = extractBaseTypeSpecifiers(finding.file, headContent);
+      const depFiles = resolveImportedFiles(finding.file, importSpecs, treeFiles, treeSet, 8);
+      const searchSyms = [...new Set([...baseTypes, ...symbols])];
       for (const depPath of depFiles) {
         if (results.length >= maxItems) break;
         if (seenFiles.has(depPath)) continue;
         const depContent = await this.readBlob(repoBarePath, prHeadRef, depPath);
         if (!depContent) continue;
-        const win = findSymbolWindow(depContent, symbols, 12);
+        const win = findSymbolWindow(depContent, searchSyms, windowRadius);
         if (!win) continue;
         const depLines = sourceLines(depContent);
-        const excerpt = depLines.slice(win.startLine - 1, win.endLine).join('\n').slice(0, 600);
+        const excerpt = depLines.slice(win.startLine - 1, win.endLine).join('\n').slice(0, maxExcerptChars);
         if (excerpt.trim()) {
           seenFiles.add(depPath);
           results.push({
@@ -1361,9 +1727,9 @@ export class RepoContextRetrieverService extends Service {
         const hitContent = await this.readBlob(repoBarePath, prHeadRef, hitPath);
         if (!hitContent) continue;
         const hitLines = sourceLines(hitContent);
-        const startLine = Math.max(1, hitLine - 6);
-        const endLine = Math.min(hitLines.length, hitLine + 10);
-        const excerpt = hitLines.slice(startLine - 1, endLine).join('\n').slice(0, 600);
+        const startLine = Math.max(1, hitLine - Math.min(12, Math.floor(windowRadius * 0.6)));
+        const endLine = Math.min(hitLines.length, hitLine + windowRadius);
+        const excerpt = hitLines.slice(startLine - 1, endLine).join('\n').slice(0, maxExcerptChars);
         const matchedSym = symbols.find((s) => m[3].includes(s)) ?? symbols[0];
         if (excerpt.trim()) {
           seenFiles.add(hitPath);

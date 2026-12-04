@@ -68,6 +68,7 @@ export function targetSnippets(context: AgentContext): ContextSnippet[] {
   return context.snippets.filter(
     (item) =>
       item.source.path === context.relativePath &&
+      item.reason.code !== 'file-outline' &&
       (context.changeType === 'deleted' ? item.source.side === 'base' : item.source.side !== 'base')
   );
 }

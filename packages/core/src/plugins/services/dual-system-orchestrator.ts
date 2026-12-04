@@ -1,12 +1,11 @@
 /**
- * Cordis Dual-System Review Orchestrator (Agnes Brain + Cerebellum + TTT + L1/L2 Gate).
+ * Cordis Dual-System Review Orchestrator (Agnes Brain + Cerebellum + L1/L2 Gate).
  *
  * Parses unified PR diffs (from local git or cached Martian `.diff` files) and executes:
- *   1. Deterministic zero-leakage Per-PR TTT auxiliary task construction
- *   2. Sys1 Triage & Context Routing (skipping low-value files)
- *   3. ReviewBrainAgent (System 2, bcilite) focused single-pass deep defect analysis
- *   4. L1 Deterministic Evidence Verifier (structure/file/line/verbatim code/changed scope)
- *   5. Sys1 L2 Calibrated Precision Gatekeeper P(RealBug) + Top-N PR noise budget
+ *   1. Sys1 Triage & Context Routing (skipping low-value files)
+ *   2. ReviewBrainAgent (System 2) focused single-pass deep defect analysis
+ *   3. L1 Deterministic Evidence Verifier (structure/file/line/verbatim code/changed scope)
+ *   4. Sys1 L2 Calibrated Precision Gatekeeper P(RealBug) + Top-N PR noise budget
  */
 
 import { createHash } from 'node:crypto';
@@ -16,26 +15,29 @@ import type { GitDiffInfo, GitFileChange } from './git.js';
 import type { ReviewFinding } from '../../types/index.js';
 import type { ContextSnippet } from '../../types/context.js';
 import type {
+  CriticDecision,
   DualSystemSpec,
+  PrRiskNavigation,
   Sys1GateDecision,
-  Sys1TTTMetrics,
   Sys1TriageDecision,
 } from '../../types/dual-system.js';
 import type { Sys1DecisionConfig } from './sys1-decision.js';
 import type { ReviewBrainContext } from '../agents/review-brain-agent.js';
-import { buildPrTTTAuxTasks } from '../../context/ttt-task-builder.js';
 import { Semaphore } from '../../utils/semaphore.js';
 import { RELAXED_VERIFY_OPTIONS } from './evidence-verifier.js';
-import { findingFingerprint } from './martian-evaluation.js';
-import { buildPrChangeMap } from './repo-context-retriever.js';
+import {
+  buildHolisticPrSiblingContext,
+  buildPrChangeMap,
+} from './repo-context-retriever.js';
 import type {} from './sys1-decision.js';
 import type {} from './evidence-verifier.js';
 import type {} from './review-aggregator.js';
 import type {} from './repo-context-retriever.js';
+import type {} from './review-critic.js';
 import type {} from '../agents/review-brain-agent.js';
 
-const NON_CODE_FILE_RE = /\.(?:md|mdx|txt|rst|json|ya?ml|toml|css|scss|less|svg|po|pot|html|xml|lock)$/i;
-const TEST_FILE_RE = /(?:_test\.|\.test\.|\.spec\.|\/tests?\/|\/specs?\/)/i;
+const NON_CODE_FILE_RE = /\.(?:md|mdx|txt|rst|json|ya?ml|toml|svg|po|pot|html|xml|lock)$/i;
+const NON_CODE_FILE_V3_RE = /\.(?:md|mdx|txt|rst|json|ya?ml|toml|css|scss|less|svg|po|pot|html|xml|lock)$/i;
 
 export interface DualSystemReviewOptions {
   prTitle: string;
@@ -59,30 +61,38 @@ export interface DualSystemReviewOptions {
   enablePrChangeMap?: boolean;
   /** Fraction of active code files routed to full-repo by relative risk rank (e.g. 0.5). */
   fullRepoTopRatio?: number;
+  /** Keep all active code files on full-repo when PR active file count <= this threshold (e.g. 10). */
+  fullRepoAlwaysBelowFiles?: number;
   /** Minimum P(high) threshold to trigger full-repo regardless of relative rank. */
   fullRepoMinProb?: number;
   /** Enable V3 Route 1: Two-stage BM25 -> Sys1 find_relevant semantic cross-file retrieval. */
   enableFindRelevant?: boolean;
-  /** Enable V3 Route 2: Sys1 recall_audit conditional Pass-2 sweep on empty high-risk files. */
-  enableRecallAudit?: boolean;
-  /** Threshold P(need_pass2) for recall_audit (default 0.50). */
-  recallAuditThreshold?: number;
-  /** Enable V3 Route 3: Three-zone L2 gate + gray-zone 1-Hop deterministic symbol verification. */
-  enableGrayZoneVerify?: boolean;
-  /** Gray-zone lower bound (default 0.30). */
-  gateLowThreshold?: number;
-  /** Gray-zone upper bound (default 0.65). */
-  gateHighThreshold?: number;
+  /** Context retrieval profile ('bare' target-only vs 'v3' legacy vs 'v4' 128K multilingual). Default 'v4'. */
+  retrievalProfile?: 'bare' | 'v3' | 'v4';
+  /** Enable V4 Stage-3 PR-level adversarial Skeptical Critic. */
+  enableCritic?: boolean;
+  /** Skip Sys1 L2 Gatekeeper (keep Sys1 only for triage when Critic handles precision). */
+  skipSys1Gate?: boolean;
+  /** Optional Critic threshold overrides. */
+  criticOptions?: {
+    confirmThreshold?: number;
+    warningThreshold?: number;
+    watchlistThreshold?: number;
+  };
 }
 
 export interface DualSystemReviewOutput {
   findings: ReviewFinding[];
+  watchlistFindings?: ReviewFinding[];
   l1VerifiedCandidates: ReviewFinding[];
   triageDecisions: Sys1TriageDecision[];
   gateDecisions: Sys1GateDecision[];
-  tttMetrics?: Sys1TTTMetrics;
+  criticDecisions?: CriticDecision[];
+  prRiskNavigation?: PrRiskNavigation;
   brainTokens: number;
   brainCalls: number;
+  criticTokens?: number;
+  criticCalls?: number;
   localComputeMs: number;
   /** Net end-to-end duration (ms) excluding external 429 cooldown & transient network backoff waits. */
   durationMs: number;
@@ -97,9 +107,6 @@ export interface DualSystemReviewOutput {
   /** V3 Agnes routing telemetry */
   findRelevantFiles?: number;
   findRelevantSnippetsKept?: number;
-  recallAuditCheckedFiles?: number;
-  recallAuditPass2Files?: number;
-  grayZoneVerifiedCount?: number;
   errors: string[];
 }
 
@@ -288,6 +295,7 @@ export class DualSystemOrchestratorService extends Service {
     reviewAggregator: { required: true },
     sys1Decision: { required: false },
     repoContextRetriever: { required: false },
+    reviewCritic: { required: false },
   };
 
   constructor(ctx: Context) {
@@ -312,28 +320,26 @@ export class DualSystemOrchestratorService extends Service {
     const isV3 = hunterMode === 'high-recall';
     const enablePrChangeMap = options.enablePrChangeMap ?? isV3;
     const fullRepoTopRatio = options.fullRepoTopRatio ?? spec.fullRepoTopRatio ?? (isV3 ? 0.5 : undefined);
+    const fullRepoAlwaysBelowFiles = options.fullRepoAlwaysBelowFiles ?? 0;
     const fullRepoMinProb = options.fullRepoMinProb ?? spec.fullRepoMinProb ?? (isV3 ? 0.3 : 0.4);
     const enableFindRelevant = options.enableFindRelevant ?? spec.enableFindRelevant ?? false;
-    const enableRecallAudit = options.enableRecallAudit ?? spec.enableRecallAudit ?? false;
-    const recallAuditThreshold = options.recallAuditThreshold ?? spec.recallAuditThreshold ?? 0.5;
-    const enableGrayZoneVerify = options.enableGrayZoneVerify ?? spec.enableGrayZoneVerify ?? false;
-    const gateLowThreshold = options.gateLowThreshold ?? spec.gateLowThreshold ?? 0.32;
-    const gateHighThreshold = options.gateHighThreshold ?? spec.gateHighThreshold ?? 0.56;
+    const retrievalProfile = options.retrievalProfile ?? 'v4';
+    const enableCritic = options.enableCritic ?? false;
+    const skipSys1Gate = options.skipSys1Gate ?? enableCritic;
+    const isV4Retrieval = retrievalProfile === 'v4';
+    const nonCodeRe = isV4Retrieval ? NON_CODE_FILE_RE : NON_CODE_FILE_V3_RE;
     const errors: string[] = [];
     let localComputeMs = 0;
 
-    // 1. Build zero-leakage Per-PR TTT auxiliary tasks
-    const tttTasks = buildPrTTTAuxTasks(diff, 8);
-
-    // 2. Sys1 Triage (Cerebellum — pure single forward pass, no TTT overhead)
+    // 1. Sys1 Triage (Cerebellum — pure single forward pass, online TTT disabled in V4)
     const effectiveSys1Overrides: Partial<Sys1DecisionConfig> = {
       triageSkipThreshold: spec.triageSkipThreshold,
       gateBugThreshold: spec.gateBugThreshold,
       ...sys1Overrides,
+      enableTtt: false,
     };
 
     let triageDecisions: Sys1TriageDecision[] = [];
-    let tttMetrics: Sys1TTTMetrics | undefined;
 
     if (this.ctx.sys1Decision) {
       const triageStart = Date.now();
@@ -341,11 +347,10 @@ export class DualSystemOrchestratorService extends Service {
         prTitle,
         diff,
         [],
-        { ...effectiveSys1Overrides, enableTtt: false },
+        effectiveSys1Overrides,
       );
       localComputeMs += Date.now() - triageStart;
       triageDecisions = triageRes.decisions;
-      tttMetrics = triageRes.tttMetrics;
     } else {
       triageDecisions = diff.files.map((f) => ({
         filePath: f.path,
@@ -360,12 +365,25 @@ export class DualSystemOrchestratorService extends Service {
 
     const decisionByPath = new Map(triageDecisions.map((d) => [d.filePath, d]));
     const activeFiles = diff.files.filter((f) => !decisionByPath.get(f.path)?.skipped);
+    const skippedFiles = diff.files.filter((f) => decisionByPath.get(f.path)?.skipped).map((f) => f.path);
     const triageSkippedFiles = diff.files.length - activeFiles.length;
+
+    // Layer 1: Zero-token PR Risk Navigation Summary
+    const prRiskNavigation: PrRiskNavigation = {
+      totalChangedFiles: diff.files.length,
+      activeFiles: activeFiles.map((f) => f.path),
+      highRiskModules: [...activeFiles]
+        .sort((a, b) => (b.additions + b.deletions) - (a.additions + a.deletions))
+        .slice(0, 8)
+        .map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })),
+      skippedFiles,
+      crossFileSummary: buildPrChangeMap(diff, undefined, 2400, 24, 2),
+    };
 
     // 2B. Determine activated full-repo file set (probability + PR-relative top-ratio rank)
     const fullRepoPathSet = new Set<string>();
     if (contextMode === 'auto' && fullRepoTopRatio !== undefined) {
-      const activeCodeFiles = activeFiles.filter((f) => !NON_CODE_FILE_RE.test(f.path));
+      const activeCodeFiles = activeFiles.filter((f) => !nonCodeRe.test(f.path));
       const rankedCode = [...activeCodeFiles].sort((a, b) => {
         const pA = decisionByPath.get(a.path)?.highRiskProbability ?? 0;
         const pB = decisionByPath.get(b.path)?.highRiskProbability ?? 0;
@@ -373,9 +391,11 @@ export class DualSystemOrchestratorService extends Service {
         return (b.additions + b.deletions) - (a.additions + a.deletions);
       });
       const topCount =
-        fullRepoTopRatio > 0 && rankedCode.length > 0
-          ? Math.max(1, Math.ceil(rankedCode.length * fullRepoTopRatio))
-          : 0;
+        fullRepoAlwaysBelowFiles > 0 && rankedCode.length <= fullRepoAlwaysBelowFiles
+          ? rankedCode.length
+          : fullRepoTopRatio > 0 && rankedCode.length > 0
+            ? Math.max(1, Math.ceil(rankedCode.length * fullRepoTopRatio))
+            : 0;
       for (let i = 0; i < rankedCode.length; i++) {
         const f = rankedCode[i];
         const pHigh = decisionByPath.get(f.path)?.highRiskProbability ?? 0;
@@ -393,16 +413,12 @@ export class DualSystemOrchestratorService extends Service {
     let diffOnlyFiles = 0;
     let findRelevantFiles = 0;
     let findRelevantSnippetsKept = 0;
-    let recallAuditCheckedFiles = 0;
-    let recallAuditPass2Files = 0;
-    let grayZoneVerifiedCount = 0;
     const allWaitIntervals: Array<[number, number]> = [];
     const localRetrieveIntervals: Array<[number, number]> = [];
     const rawL1Candidates: ReviewFinding[] = [];
     const allL1Candidates: ReviewFinding[] = [];
     const allAccepted: ReviewFinding[] = [];
     const allGateDecisions: Sys1GateDecision[] = [];
-    const emptyFullRepoForAudit: Array<{ fileChange: GitFileChange; context: ReviewBrainContext }> = [];
 
     const canRetrieveRepo = Boolean(this.ctx.repoContextRetriever && repoBarePath && prHeadRef);
 
@@ -412,10 +428,15 @@ export class DualSystemOrchestratorService extends Service {
         try {
           const context = buildDiffAgentContext(fileChange, diff, prTitle, spec);
           context.hunterMode = hunterMode;
-          context.reviewPass = 1;
           if (enablePrChangeMap) {
-            const changeMap = buildPrChangeMap(diff, fileChange.path);
+            const changeMap = isV4Retrieval
+              ? buildPrChangeMap(diff, fileChange.path, 4000, 32, 3)
+              : buildPrChangeMap(diff, fileChange.path);
             if (changeMap) context.prChangeMap = changeMap;
+          }
+          if (isV4Retrieval) {
+            const holistic = buildHolisticPrSiblingContext(diff, fileChange.path);
+            if (holistic) context.prHolisticDiff = holistic;
           }
 
           const triageDec = decisionByPath.get(fileChange.path);
@@ -487,6 +508,7 @@ export class DualSystemOrchestratorService extends Service {
                 repoBarePath: repoBarePath!,
                 prHeadRef: prHeadRef!,
                 fileChange,
+                retrievalProfile,
               });
               if (retrieved.snippets.length > 0) {
                 context.snippets.push(...retrieved.snippets);
@@ -527,14 +549,6 @@ export class DualSystemOrchestratorService extends Service {
 
           if (l1Verified.length > 0) {
             rawL1Candidates.push(...l1Verified);
-          } else if (
-            wantsFullRepo &&
-            enableRecallAudit &&
-            !NON_CODE_FILE_RE.test(fileChange.path) &&
-            !TEST_FILE_RE.test(fileChange.path) &&
-            fileChange.additions + fileChange.deletions >= 5
-          ) {
-            emptyFullRepoForAudit.push({ fileChange, context });
           }
         } catch (err) {
           errors.push(
@@ -548,79 +562,6 @@ export class DualSystemOrchestratorService extends Service {
 
     localComputeMs += mergeWaitIntervalsDuration(localRetrieveIntervals);
 
-    // 3B. V3 Route 2 (`uses.stop` -> `recall_audit`): Conditional Pass-2 sweep on empty high-risk files
-    if (enableRecallAudit && this.ctx.sys1Decision && emptyFullRepoForAudit.length > 0) {
-      recallAuditCheckedFiles = emptyFullRepoForAudit.length;
-      try {
-        const auditStart = Date.now();
-        const auditRes = await this.ctx.sys1Decision.auditEmptyFilesForPass2(
-          prTitle,
-          diff,
-          emptyFullRepoForAudit.map((x) => x.fileChange),
-          { ...effectiveSys1Overrides, recallAuditThreshold },
-          4,
-        );
-        localComputeMs += Date.now() - auditStart;
-        const flaggedSet = new Set(auditRes.flaggedFiles.map((f) => f.path));
-        const pass2Targets = emptyFullRepoForAudit.filter((x) => flaggedSet.has(x.fileChange.path));
-        recallAuditPass2Files = pass2Targets.length;
-
-        if (pass2Targets.length > 0) {
-          const existingFingerprints = new Set(rawL1Candidates.map((f) => findingFingerprint(f)));
-          await Promise.all(
-            pass2Targets.map(async ({ fileChange, context }) => {
-              await sem.acquire();
-              try {
-                const pass2Context: ReviewBrainContext = {
-                  ...context,
-                  hunterMode: 'high-recall',
-                  reviewPass: 2,
-                };
-                const result = await this.ctx.reviewBrainAgent!.review(pass2Context);
-                brainCalls += (result.llmMetrics ?? []).length || 1;
-                brainTokens += (result.llmMetrics ?? []).reduce(
-                  (s, m) => s + (m.totalTokens ?? 0),
-                  0,
-                );
-                for (const m of result.llmMetrics ?? []) {
-                  if (m.externalWaitIntervals?.length) {
-                    allWaitIntervals.push(...m.externalWaitIntervals);
-                  }
-                }
-                if (!result.success) {
-                  errors.push(`brain-p2(${fileChange.path}): ${result.error ?? 'failed'}`);
-                  return;
-                }
-                const l1Verified = (result.candidates ?? result.findings).filter(
-                  (f) =>
-                    this.ctx.evidenceVerifier.verify(pass2Context, f, RELAXED_VERIFY_OPTIONS).status ===
-                    'verified',
-                );
-                for (const f of l1Verified) {
-                  const fp = findingFingerprint(f);
-                  if (!existingFingerprints.has(fp)) {
-                    existingFingerprints.add(fp);
-                    rawL1Candidates.push({
-                      ...f,
-                      metadata: { ...f.metadata, reviewPass: 2 },
-                    });
-                  }
-                }
-              } catch (err) {
-                errors.push(
-                  `pass2(${fileChange.path}): ${err instanceof Error ? err.message : String(err)}`,
-                );
-              } finally {
-                sem.release();
-              }
-            }),
-          );
-        }
-      } catch (err) {
-        errors.push(`recall_audit(pr): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
     // Deterministically sort raw L1 candidates by (file, line, message) so concurrent completion order
     // NEVER alters batch ordering, prefix framing, or Sys1 probability scores.
     rawL1Candidates.sort((a, b) => {
@@ -631,125 +572,62 @@ export class DualSystemOrchestratorService extends Service {
       return (a.message ?? '').localeCompare(b.message ?? '');
     });
 
-    // 4. PR-level single batch L2 Sys1 Calibrated Precision Gatekeeper + single shared RMSNorm TTT
-    //    + Optional V3 Route 3 (`uses.batch`): Three-Zone Gray-Zone 1-Hop Verification
+    let criticTokens = 0;
+    let criticCalls = 0;
+    let watchlistFindings: ReviewFinding[] = [];
+    let criticDecisions: CriticDecision[] = [];
+
+    // 4. PR-level Stage-3 Skeptical Critic (V4) OR legacy L2 Sys1 Gatekeeper
     if (rawL1Candidates.length > 0) {
-      if (this.ctx.sys1Decision) {
+      if (enableCritic && this.ctx.reviewCritic) {
+        const confirmThreshold = options.criticOptions?.confirmThreshold ?? spec.criticConfirmThreshold ?? 0.5;
+        const warningThreshold =
+          options.criticOptions?.warningThreshold ?? spec.criticWarningThreshold ?? confirmThreshold;
+        const watchlistThreshold =
+          options.criticOptions?.watchlistThreshold ?? spec.criticWatchlistThreshold ?? 0.3;
+        const criticRes = await this.ctx.reviewCritic.critiquePrCandidates({
+          prTitle,
+          diff,
+          candidates: rawL1Candidates,
+          repoBarePath,
+          prHeadRef,
+          confirmThreshold,
+          warningThreshold,
+          watchlistThreshold,
+        });
+        criticTokens = criticRes.criticTokens;
+        criticCalls = criticRes.criticCalls;
+        brainTokens += criticRes.criticTokens;
+        brainCalls += criticRes.criticCalls;
+        if (criticRes.externalWaitIntervals.length > 0) {
+          allWaitIntervals.push(...criticRes.externalWaitIntervals);
+        }
+        if (criticRes.errors.length > 0) {
+          errors.push(...criticRes.errors);
+        }
+        allL1Candidates.push(
+          ...criticRes.inlineFindings,
+          ...criticRes.watchlistFindings,
+          ...criticRes.rejectedFindings,
+        );
+        watchlistFindings = criticRes.watchlistFindings;
+        criticDecisions = criticRes.decisions;
+        allAccepted.push(...criticRes.inlineFindings);
+      } else if (!skipSys1Gate && this.ctx.sys1Decision) {
         try {
           const gateStart = Date.now();
           const gateRes = await this.ctx.sys1Decision.gatePrFindings(
             prTitle,
             diff,
             rawL1Candidates,
-            tttTasks,
+            [],
             effectiveSys1Overrides,
           );
           localComputeMs += Date.now() - gateStart;
-          if (gateRes.tttMetrics?.ran || !tttMetrics) {
-            tttMetrics = gateRes.tttMetrics;
-          }
 
-          let combinedCandidates = [...gateRes.accepted, ...gateRes.rejected];
-          let finalDecisions = [...gateRes.decisions];
-          let finalAccepted = [...gateRes.accepted];
-
-          if (enableGrayZoneVerify && this.ctx.repoContextRetriever) {
-            const gzStart = Date.now();
-            const gateThreshold = effectiveSys1Overrides.gateBugThreshold ?? spec.gateBugThreshold ?? 0.5;
-            const grayCandidates = combinedCandidates
-              .filter((f) => {
-                const p = f.metadata?.sys1RealBugProbability as number | undefined;
-                return typeof p === 'number' && p >= gateLowThreshold && p < gateHighThreshold;
-              })
-              .sort((a, b) => {
-                const dA = Math.abs(((a.metadata?.sys1RealBugProbability as number) ?? 0.5) - gateThreshold);
-                const dB = Math.abs(((b.metadata?.sys1RealBugProbability as number) ?? 0.5) - gateThreshold);
-                return dA - dB;
-              })
-              .slice(0, 8);
-
-            if (grayCandidates.length > 0) {
-              const evidencePairs = await Promise.all(
-                grayCandidates.map(async (finding) => {
-                  const evidence = await this.ctx.repoContextRetriever!.lookupSymbolEvidence({
-                    finding,
-                    diff,
-                    repoBarePath,
-                    prHeadRef,
-                    maxItems: 2,
-                  });
-                  return { finding, evidence };
-                }),
-              );
-              const itemsWithEvidence = evidencePairs.filter((x) => x.evidence.length > 0);
-
-              if (itemsWithEvidence.length > 0) {
-                try {
-                  const rejudge = await this.ctx.sys1Decision.rejudgeGrayZoneFindings(
-                    prTitle,
-                    diff,
-                    itemsWithEvidence,
-                    effectiveSys1Overrides,
-                  );
-                  grayZoneVerifiedCount = itemsWithEvidence.length;
-                  const rejudgeById = new Map(rejudge.results.map((r) => [r.findingId, r]));
-
-                  combinedCandidates = combinedCandidates.map((f) => {
-                    const upd = rejudgeById.get(f.id);
-                    if (!upd) return f;
-                    const p1 = (f.metadata?.sys1RealBugProbability as number | undefined) ?? upd.realBugProbability;
-                    const p2 = upd.realBugProbability;
-                    // Conservative 50/50 stabilization between local-diff Gate (p1) and 1-Hop cross-file re-judgment (p2)
-                    const pFinal = 0.5 * p1 + 0.5 * p2;
-                    return {
-                      ...f,
-                      metadata: {
-                        ...f.metadata,
-                        confidence: pFinal,
-                        sys1InitialProbability: p1,
-                        sys1RejudgedRawProbability: p2,
-                        sys1RealBugProbability: pFinal,
-                        sys1RawProbability: upd.rawRealBugProbability,
-                        sys1Entropy: upd.entropy,
-                        sys1GrayZoneVerified: true,
-                      },
-                    };
-                  });
-
-                  finalDecisions = finalDecisions.map((d) => {
-                    const upd = rejudgeById.get(d.findingId);
-                    if (!upd) return d;
-                    const p1 = d.realBugProbability;
-                    const p2 = upd.realBugProbability;
-                    const pFinal = 0.5 * p1 + 0.5 * p2;
-                    return {
-                      ...d,
-                      initialProbability: p1,
-                      realBugProbability: pFinal,
-                      rawRealBugProbability: upd.rawRealBugProbability,
-                      entropy: upd.entropy,
-                      grayZoneVerified: true,
-                      accepted: pFinal >= d.threshold,
-                    };
-                  });
-
-                  const acceptedIds = new Set(
-                    finalDecisions.filter((d) => d.accepted).map((d) => d.findingId),
-                  );
-                  finalAccepted = combinedCandidates.filter((f) => acceptedIds.has(f.id));
-                } catch (err) {
-                  errors.push(
-                    `gray_zone(pr): ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-              }
-            }
-            localComputeMs += Date.now() - gzStart;
-          }
-
-          allL1Candidates.push(...combinedCandidates);
-          allGateDecisions.push(...finalDecisions);
-          allAccepted.push(...finalAccepted);
+          allL1Candidates.push(...gateRes.accepted, ...gateRes.rejected);
+          allGateDecisions.push(...gateRes.decisions);
+          allAccepted.push(...gateRes.accepted);
         } catch (err) {
           errors.push(`gate(pr): ${err instanceof Error ? err.message : String(err)}`);
           allL1Candidates.push(...rawL1Candidates);
@@ -761,12 +639,23 @@ export class DualSystemOrchestratorService extends Service {
       }
     }
 
-    // 5. Deterministic aggregation + rank by calibrated P(RealBug) + enforce PR noise cap
+    // 5. Deterministic aggregation + TP-priority composite ranking + enforce PR noise cap
     const aggregated = this.ctx.reviewAggregator.aggregate(allAccepted);
+    const sevBonus: Record<string, number> = { critical: 0.04, error: 0.02, warning: 0, info: -0.04 };
+    const sevOrder: Record<string, number> = { critical: 0, error: 1, warning: 2, info: 3 };
+    const testFileRe = /(?:_test\.|\.test\.|\.spec\.|(?:^|\/)tests?\/|(?:^|\/)specs?\/)/i;
+    const baseConf = (f: ReviewFinding): number =>
+      (f.metadata?.criticConfidence as number | undefined) ??
+      (f.metadata?.sys1RealBugProbability as number | undefined) ??
+      f.metadata?.confidence ??
+      0;
     aggregated.sort((a, b) => {
-      const pA = (a.metadata?.sys1RealBugProbability as number | undefined) ?? a.metadata?.confidence ?? 0;
-      const pB = (b.metadata?.sys1RealBugProbability as number | undefined) ?? b.metadata?.confidence ?? 0;
-      return pB - pA;
+      const scoreA = baseConf(a) + (sevBonus[a.severity] ?? 0) + (testFileRe.test(a.file) ? -0.08 : 0);
+      const scoreB = baseConf(b) + (sevBonus[b.severity] ?? 0) + (testFileRe.test(b.file) ? -0.08 : 0);
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      const cDiff = baseConf(b) - baseConf(a);
+      if (cDiff !== 0) return cDiff;
+      return (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9);
     });
     const finalFindings = aggregated.slice(0, spec.maxFindingsPerPr);
 
@@ -777,12 +666,16 @@ export class DualSystemOrchestratorService extends Service {
 
     return {
       findings: finalFindings,
+      watchlistFindings,
       l1VerifiedCandidates: allL1Candidates,
       triageDecisions,
       gateDecisions: allGateDecisions,
-      tttMetrics,
+      criticDecisions,
+      prRiskNavigation,
       brainTokens,
       brainCalls,
+      criticTokens,
+      criticCalls,
       localComputeMs,
       durationMs: netDurationMs,
       wallDurationMs,
@@ -793,9 +686,6 @@ export class DualSystemOrchestratorService extends Service {
       diffOnlyFiles,
       findRelevantFiles,
       findRelevantSnippetsKept,
-      recallAuditCheckedFiles,
-      recallAuditPass2Files,
-      grayZoneVerifiedCount,
       errors,
     };
   }
