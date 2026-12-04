@@ -3,7 +3,7 @@
 > 生成时间：2026-11-23T11:15:45.871Z
 > 冻结基线标签：`v3-pre-test-freeze`（严格 0% Test 泄露，一次性拉丁方 PR 级交错配对评测）
 > 评测基准：Martian Offline Frozen Test (25 PRs, 5 语言, 0% 泄露) + Clean PR 客观负样本 (8 PRs)
-> 审查大脑 (System 2)：`bcilite` (MiniMax 3.1 Flash, 固定并发 10, 90s 超时保护, 禁止 AIMD 降速) | 异构独立裁判：`bcilab-pro` (DeepSeek 4.1 Flash)
+> 审查大脑 (System 2)：`MiniMax 3.1 Flash`（`low` 推理强度，固定并发 10，90s 超时保护，禁止 AIMD 降速） | 异构独立裁判：`DeepSeek V4.1 Flash 1017`（`medium` 推理强度）
 > 本地小脑 (System 1)：原生双向判别式决策模型 `MachinePulseAI/karpo-decision-4B` (BF16 + `flash-linear-attention` on RTX 5070 Ti) + 顶层 6 层 LoRA + 1 维温度缩放 `T=(tri:4.31, gate:5.00)`
 
 ## 1. V3 核心效率收益对比（拉丁方 PR 级交错配对，以 **V3-BASE** 为同条件基线）

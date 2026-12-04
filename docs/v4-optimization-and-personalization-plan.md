@@ -285,10 +285,10 @@ flowchart LR
 ### 6.1 实际落地架构演进（Plan A 异构快慢双系统）
 
 在 Phase 0 网关并发实测中发现，`bciflash` 在实验室网关下仅支持低并发（3 并发即易触发 60s 429 冷却），而 `bcilite` 支持高并发稳定运行（10 并发零 429）。因此 V4 最终落地采用 **Plan A 异构快慢双系统**：
-- **System-2 并行缺陷扫描大脑**：`bcilite`（`--provider bcilite --concurrency 10`），配合完整 V4 多语言 128K 检索、`[UNRESOLVED IMPORT SYMBOL]` 确定性导入符号校验与 4 项通用高召回提示词强化（commit `3b1a089`）；
+- **System-2 并行缺陷扫描大脑**：`MiniMax 3.1 Flash`（`low` 推理强度，`--provider bcilite --concurrency 10`），配合完整 V4 多语言 128K 检索、`[UNRESOLVED IMPORT SYMBOL]` 确定性导入符号校验与 4 项通用高召回提示词强化（commit `3b1a089`）；
 - **System-2 PR 级对抗式终审 Critic**：`CriticLLMService`（`bciflash high`，每个 PR 至多 1 次调用；当 `L1 = 0` 时调用 0 次），既发挥 `bciflash` 的强推理判别力，又避开网关并发瓶颈；
 - **System-1 本地极速分诊门控**：本地 RTX 5070 Ti（16GB BF16）运行 `karpo-decision-4B`（统一二元有序价值头 `[0: worth_review, 1: low_value]`，`contextMode: 'auto'`），并配置 `fullRepoAlwaysBelowFiles: 10` 保底规则（`<= 10` 个活跃代码文件的 PR 保持 100% `full-repo`，超大 PR 按风险排序保留 Top 50% `full-repo`）；
-- **异构 Judge 备用通道**：因 `bcilabpro` 在验证过程中触及 `$4.00` 预算上限，在 [llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/llm.ts) 与 [judge-llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/judge-llm.ts) 中新增同源模型通道 `JUDGE_LLM_PROVIDER=deepseek`（`DEEPSEEK_API_KEY`，commit `24f65b7`）。
+- **异构 Judge 备用通道**：因 `DeepSeek V4.1 Flash 1017`（`medium` 推理强度，`bcilabpro` 通道）在验证过程中触及 `$4.00` 预算上限，在 [llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/llm.ts) 与 [judge-llm.ts](file:///d:/小型CordisAgent实践/cordis-code-reviewer/packages/core/src/plugins/services/judge-llm.ts) 中新增同源模型通道 `JUDGE_LLM_PROVIDER=deepseek`（`DEEPSEEK_API_KEY`，commit `24f65b7`）。
 
 ---
 
@@ -336,7 +336,7 @@ flowchart LR
 | **Arm 3 (`V4-CRITIC-DAY0`)** | 27.8% / 23.1% / 25.2% | 29.1% / 21.1% / 24.4% / 27.0% | 23.9% | 62.5% (5/8, FP=5) | 0.5133 / 0.5198 | 72.0% | 33,262 | 88.8s / 73.5s |
 | **Arm 4 (`V4-EVOLVED-DAYN` 冻结版)** | 40.7% / 36.9% / 38.7% | 40.7% / 31.6% / 35.6% / 38.5% | 34.8% | 37.5% (3/8, FP=6) | **0.6615** / 0.3488 | 6.0% | 87,936 | 143.6s / 103.9s |
 
-> *注：以上 5 组 Test 均在同一 `bcilite` 大脑底座 + `DEEPSEEK_API_KEY` Judge + `concurrency=10` 下跑通（`test-v4-hybrid-e0-diff.json`、`test-v4-hybrid-{bare-repo,v4-base,critic-day0,evolved-dayn}.json`）。*
+> *注：以上 5 组 Test 均在同一 `MiniMax 3.1 Flash`（`low` 推理强度）大脑底座 + `DEEPSEEK_API_KEY` Judge + `concurrency=10` 下跑通（`test-v4-hybrid-e0-diff.json`、`test-v4-hybrid-{bare-repo,v4-base,critic-day0,evolved-dayn}.json`）。*
 
 ---
 

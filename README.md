@@ -1,6 +1,6 @@
 # Cordis × Agnes 双系统代码审查 Agent
 
-一个基于 **Cordis 插件微内核** 与 **快慢双系统协同架构** 的多语言 Pull Request 自动代码审查系统。项目用本地轻量决策模型（`karpo-decision-4B`）做前置文件分诊，用云端推理大模型（`bcilite`）做聚焦缺陷分析，再配合确定性反幻觉校验器消除编造代码的误报。
+一个基于 **Cordis 插件微内核** 与 **快慢双系统协同架构** 的多语言 Pull Request 自动代码审查系统。项目用本地轻量决策模型（`karpo-decision-4B`）做前置文件分诊，用云端推理大模型（`MiniMax 3.1 Flash`，`low` 推理强度）做聚焦缺陷分析，再配合确定性反幻觉校验器消除编造代码的误报。
 
 ---
 
@@ -11,7 +11,7 @@ flowchart LR
     PR["输入 PR Diff"] --> RULE["基础规则过滤<br/>锁文件 / 图片 / 多语言包"]
     RULE --> S1["System 1 本地小脑<br/>Sys1DecisionService · karpo-decision-4B<br/>单前向 A/B/C 三选一风险分诊 (RTX 5070 Ti)"]
     S1 -- "P(skip) > 0.64<br/>纯文档 / 样式 / 模板" --> DROP["直接跳过<br/>0 Brain Tokens"]
-    S1 -- "P(skip) ≤ 0.64<br/>high 与 low 合并送审" --> S2["System 2 云端审查大脑<br/>ReviewBrainAgent · bcilite (并发 10)<br/>spec-v0 克制聚焦提示词 + 同 PR 兄弟改动摘要"]
+    S1 -- "P(skip) ≤ 0.64<br/>high 与 low 合并送审" --> S2["System 2 云端审查大脑<br/>ReviewBrainAgent · MiniMax 3.1 Flash (low 推理强度, 并发 10)<br/>spec-v0 克制聚焦提示词 + 同 PR 兄弟改动摘要"]
     S2 --> L1["纯反幻觉 L1 校验器<br/>EvidenceVerifierService<br/>仅核验引用代码在目标文件中逐字存在"]
     L1 --> AGG["ReviewAggregator<br/>确定性去重与排序 → 输出审查报告"]
 ```
@@ -52,11 +52,11 @@ flowchart LR
 | **V2 双系统基线** | 引入 `karpo-decision-4B` 三级路由 + 6 层 LoRA 校准 + 在线 RMSNorm TTT + RSI 演化（[报告](reports/martian-v2-ablation-report.md)） | 原生决策模型在概率校准（ECE `0.17` vs `Qwen3-4B` `0.36`）和排序（AUROC `0.69` vs `0.60`）上显著优于同尺寸生成模型；相比全仓库纯大脑节省约 `48%` Token | 验证了 `karpo-4B` 作为本地小脑的可行性；但也暴露出纯全仓库上下文 Token 翻倍、在线 TTT 带来约 `22s/PR` 延迟 |
 | **V3 高召回与温度校准** | 放开大脑提示词上限（High-Recall）+ PR 跨文件变更全景图 + 两阶段检索 + 温度缩放（[报告](reports/martian-v3-ablation-report.md)） | Core Recall 从 `30.3%` 推高至 `52.6%`；**无 TTT 的 `V3-FAST` 在 F1（`36.5%`）、Brier（`0.219`）和耗时（`41.0s`）上全面反超带 TTT 的 `V3-COEVOLVED`** | 实证**砍掉在线 RMSNorm TTT**；同时发现全覆盖高召回提示词会导致误报暴涨 |
 | **V4 对抗式 Critic 与两阶段微调** | 新增 `bciflash` PR 级对抗终审 Critic + 128K 多语言检索 + 微软 `CodeReviewer QE` 跨数据集微调（[记录](docs/v4-optimization-and-personalization-plan.md)） | Critic 在 Dev 上将 F1 推至 `43.0%`，但迁移到 Test 时 AUROC 下滑、误杀 `16` 个真缺陷且耗时飙至 `143.6s`；同时发现微软微调权重在同域 AUROC 升至 `0.750`，但在 Martian Dev 真实缺陷分诊上反跌至 `0.599`（因原数据将大量风格评论标为正样本） | 实证**砍掉后置重型 Critic 与同集调参阈值**；放弃有标签偏移的外部微调，改用零样本原生 Karpo（Martian Dev 真实缺陷 `AUROC = 0.7555`）+ 稳健阈值平移（`0.64`） |
-| **最终版 `v1.0.0`（W11 C1）** | 回归极简：**零样本 Karpo 前置分诊（`tau=0.64`）+ `E0` 克制大脑 + 纯反幻觉 L1**（[报告](docs/W11-C1-组会验收证明与实验报告.md)） | 在 `bcilab-pro` 裁判拉丁方交错盲测下取得全场最高 **Strict F1 `45.5%`（`+11.0pp` 统计显著）**、**Core F1 `42.0%`**，误报直降 `26%`，额外跳过 9 个非核心文件 **0 漏杀** | 确定最终交付架构：零训练过拟合风险、低延迟、高信噪比 |
+| **最终版 `v1.0.0`（W11 C1）** | 回归极简：**零样本 Karpo 前置分诊（`tau=0.64`）+ `E0` 克制大脑 + 纯反幻觉 L1**（[报告](docs/W11-C1-组会验收证明与实验报告.md)） | 在 `DeepSeek V4.1 Flash 1017`（`medium` 推理强度）裁判拉丁方交错盲测下取得全场最高 **Strict F1 `45.5%`（`+11.0pp` 统计显著）**、**Core F1 `42.0%`**，误报直降 `26%`，额外跳过 9 个非核心文件 **0 漏杀** | 确定最终交付架构：零训练过拟合风险、低延迟、高信噪比 |
 
 ### 2. 最终定型版本（`v1.0.0`）Frozen Test 对照结果
 
-测试条件：33 个 Frozen Test PR（25 个含专家 Golden 缺陷 PR + 8 个 Clean PR），拉丁方 PR 级交错配对，统一使用 `bcilite` 大脑（并发 10）、`spec-v0-baseline` 提示词、纯反幻觉 L1 与 `bcilab-pro` 独立裁判（并发 4），配 2,000 次配对 Bootstrap 95% 置信区间：
+测试条件：33 个 Frozen Test PR（25 个含专家 Golden 缺陷 PR + 8 个 Clean PR），拉丁方 PR 级交错配对，统一使用 `MiniMax 3.1 Flash`（`low` 推理强度，并发 10）审查大脑、`spec-v0-baseline` 提示词、纯反幻觉 L1 与 `DeepSeek V4.1 Flash 1017`（`medium` 推理强度，并发 4）独立裁判，配 2,000 次配对 Bootstrap 95% 置信区间：
 
 | 方案 | Strict P / R / **F1** | Core P / R / **F1** | Core TP / FP / FN | 文件跳过率 | 平均 Brain Tokens / PR | 中位净耗时 (P50) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -87,7 +87,7 @@ Set-Location ../..
 ### 3. 配置环境变量
 复制 `.env.example` 为 `.env`，按实际使用的模型通道填写密钥：
 ```env
-# System 2 审查大脑与独立裁判（支持 bcilite / bcilabpro / deepseek / OpenAI 兼容接口）
+# System 2 审查大脑（MiniMax 3.1 Flash, low 推理强度）与独立裁判（DeepSeek V4.1 Flash 1017, medium 推理强度）
 BCILAB_LITE_KEY=your_brain_api_key
 BCILAB_PRO_KEY=your_judge_api_key
 JUDGE_LLM_PROVIDER=bcilabpro

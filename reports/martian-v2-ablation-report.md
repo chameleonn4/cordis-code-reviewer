@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-21T23:26:32.059Z
 > 评测基准：Martian Offline Frozen Test (25 PRs, 5 语言, 0% 泄露) + Clean PR 客观负样本 (8 PRs)
-> 审查大脑 (System 2)：`bcilite` (MiniMax 3.1 Flash, 并发 10) | 异构独立裁判：`bcilab-pro` (DeepSeek 4.1 Flash, TCP AIMD 并发 4)
+> 审查大脑 (System 2)：`MiniMax 3.1 Flash`（`low` 推理强度，并发 10） | 异构独立裁判：`DeepSeek V4.1 Flash 1017`（`medium` 推理强度，TCP AIMD 并发 4）
 > 本地小脑 (System 1)：原生双向判别式决策模型 `MachinePulseAI/karpo-decision-4B` (BF16 on RTX 5070 Ti) vs. `Qwen3-4B` Decision-LoRA 对照
 
 ## 1. 核心效率收益对比（以全仓库纯大脑 **M1** 为基线，净耗时已扣除 429 与网络退避等待）
