@@ -1,8 +1,14 @@
 import { createRequire } from 'node:module';
-import { copyFileSync, readFileSync, readdirSync, rmSync, writeFileSync, constants as fsConstants } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync, constants as fsConstants } from 'node:fs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Context } from 'cordis';
+import { fileURLToPath } from 'node:url';
+import { config as loadDotenv } from 'dotenv';
+import { Context } from 'cordis';
+import type { DualSystemOrchestratorService } from '../src/plugins/services/dual-system-orchestrator.js';
+import type { MartianEvaluationService } from '../src/plugins/services/martian-evaluation.js';
+import type { RsiEvolverService } from '../src/plugins/services/rsi-evolver.js';
+import type { Sys1DecisionService } from '../src/plugins/services/sys1-decision.js';
 
 const require = createRequire(import.meta.url);
 
@@ -49,7 +55,8 @@ export function createRuntimeLoaderConfig(
     directory,
     `${prefix}${process.pid}.${randomUUID()}${suffix}`
   );
-  if (disabledPluginIds.length === 0) {
+  const overrideProvider = process.env.AACR_LLM_PROVIDER?.trim();
+  if (disabledPluginIds.length === 0 && !overrideProvider) {
     copyFileSync(sourcePath, path, fsConstants.COPYFILE_EXCL);
   } else {
     const yaml = getLoaderYaml();
@@ -59,6 +66,16 @@ export function createRuntimeLoaderConfig(
     for (const pluginId of disabledPluginIds) {
       const entry = entries.find((candidate) => candidate.id === pluginId);
       if (entry) entry.disabled = true;
+    }
+    if (overrideProvider) {
+      const llmEntry = entries.find((candidate) => candidate.id === 'llm');
+      if (llmEntry) {
+        const existingCfg =
+          llmEntry.config && typeof llmEntry.config === 'object'
+            ? (llmEntry.config as Record<string, unknown>)
+            : {};
+        llmEntry.config = { ...existingCfg, provider: overrideProvider };
+      }
     }
     writeFileSync(path, yaml.dump(entries, { noRefs: true, lineWidth: -1 }), {
       encoding: 'utf8',
@@ -121,4 +138,66 @@ export function getLoaderService<T>(ctx: Context, serviceName: string): T {
     throw new Error(`Cordis Loader 未提供服务 ${serviceName}; entries: ${entryIds}`);
   }
   return service as T;
+}
+
+export interface OfficialCordisRuntime {
+  ctx: Context;
+  services: {
+    dualSystemOrchestrator: DualSystemOrchestratorService;
+    martianEvaluation: MartianEvaluationService;
+    rsiEvolver: RsiEvolverService;
+    sys1Decision?: Sys1DecisionService;
+  };
+  stop: () => Promise<void>;
+}
+
+/** Boot the official @cordisjs/loader runtime from packages/core/cordis.yml. */
+export async function startOfficialCordis(
+  configPath = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'cordis.yml'),
+  disabledPluginIds: string[] = [],
+): Promise<OfficialCordisRuntime> {
+  const envCandidates = [
+    resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '.env'),
+    resolve(process.cwd(), '../../.env'),
+    resolve(process.cwd(), '.env'),
+  ];
+  for (const candidate of envCandidates) {
+    if (existsSync(candidate)) {
+      loadDotenv({ path: candidate });
+      break;
+    }
+  }
+  const { default: Loader } = await import('@cordisjs/loader');
+  const runtimeCfg = createRuntimeLoaderConfig(configPath, disabledPluginIds);
+  const ctx = new Context();
+  ctx.plugin(Loader, { name: 'cordis', filename: runtimeCfg.path });
+  configureOfficialLoader(ctx);
+  await ctx.start();
+  await ctx.lifecycle.flush();
+
+  const optional = <T>(name: string): T | undefined => {
+    try {
+      return getLoaderService<T>(ctx, name);
+    } catch {
+      return undefined;
+    }
+  };
+
+  return {
+    ctx,
+    services: {
+      dualSystemOrchestrator: getLoaderService<DualSystemOrchestratorService>(ctx, 'dualSystemOrchestrator'),
+      martianEvaluation: getLoaderService<MartianEvaluationService>(ctx, 'martianEvaluation'),
+      rsiEvolver: getLoaderService<RsiEvolverService>(ctx, 'rsiEvolver'),
+      sys1Decision: optional<Sys1DecisionService>('sys1Decision'),
+    },
+    stop: async () => {
+      try {
+        await ctx.stop();
+        await stopOfficialLoader(ctx);
+      } finally {
+        runtimeCfg.dispose();
+      }
+    },
+  };
 }

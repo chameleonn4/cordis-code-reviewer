@@ -19,7 +19,7 @@
 class SecurityAgent {
   async analyze(context) {
     // 1. 轻量级：解析代码（内存操作）
-    const patterns = this.detectPatterns(context.content);
+    const patterns = this.detectPatterns(context.snippets.map((snippet) => snippet.content).join('\n'));
     
     // 2. 重量级：调用远程API（网络I/O）
     const result = await fetch('https://api.anthropic.com/v1/messages', {

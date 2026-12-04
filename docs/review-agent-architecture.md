@@ -8,8 +8,9 @@
 - `PerformanceAgent`：算法复杂度、重复工作、阻塞 I/O、资源泄漏和并发成本；不报告推测性微优化。
 
 四个 Agent 共用 `LLMCategoryAgent` 的请求与校验流程，并通过 `ContextProvider`
-取得相同的 PR 文件上下文。`ReviewAggregator` 将旧格式结果规范化为四类 AACR 分类，
-补齐行区间、按稳定顺序排序，并合并同类重复项。
+取得相同的 PR 文件上下文。`ReviewWorkflowService` 在每个文件内统一执行结构、证据、变更范围门禁，
+再由 `ReviewAggregator` 规范化分类、过滤低置信度、合并重复项和稳定排序。专用 Agent 与基线共享该工作流，
+报告保留候选的最终状态及原因；语义反例和触发路径验证明确标记为未执行。详见[审查工作流](review-workflow.md)。
 
 `MethodMemoryService` 是只读 Cordis Service，方法目录位于
 `packages/core/src/method-memory/catalog.v1.ts`，版本为 `1.0.0`。每条方法记录稳定 ID、
@@ -17,20 +18,17 @@
 文件路径、PR 变更文件清单和代码内容检索方法；finding 必须引用当前上下文实际提供的方法 ID。
 运行时不会写回方法库。
 
-ContextProvider 支持三个明确模式：
+ContextProvider 调用当前 Harness 绑定的上下文策略。旧的固定层级和上下文拼接逻辑已移除。
+模型代码输入统一来自有序的 ContextSnippet；每段记录路径、base/head/worktree 版本、原始行号、
+内容 SHA-256、类型和选择原因。两个模型调用入口共用 renderContext，逐次调用指标保留来源清单。
 
-- `diff`：仅向模型提供 Git diff（包含 Git 生成的 hunk 邻近行），不提供完整文件或旧文件。
-- `file`：变更后的完整文件、旧文件、diff 和变更行号。
-- `repo`：完整文件上下文加最多 8 个直接引用的仓库文件，总大小不超过 64 KiB；所有文件从
-  当前 `GitDiffInfo.repositoryPath` 对应仓库的目标提交读取。
-
-Repo 检索不使用跨仓库缓存；目标提交必须属于给定仓库，导入路径不能逃逸仓库根目录。
-目前仅解析可直接识别的相对路径导入、C/C++ include 和 Java import；动态导入、复杂别名、
-宏系统和传递依赖尚未覆盖。未支持的 `contextLevel` 会直接报错。
+当前提供 DiffOnlyPolicy、FilePolicy、RelatedFilePolicy、EvidenceFirstPolicy 四种独立策略，
+配置、默认值、支持范围、无模型检查命令见 [上下文策略](context-policies.md)。
+这一阶段只检查功能与可追踪性，不进行策略质量排名。
 
 实验入口按“单模型、四次通用调用、四类专用 Agent”三种调用架构分别运行方法库启用和禁用两臂，
-共六臂。无方法臂在独立 Cordis Context 中禁用 `MethodMemoryService`；其它服务配置与模型参数相同。
-带/不带方法共用 Finding schema、证据和变更行校验及 ReviewAggregator，`methodId` 为可选字段，
+共三臂。每个实验臂在独立 Cordis Context 中装载同一套必需的 `MethodMemoryService`；其它服务配置与模型参数相同。
+三臂共用 Finding schema、证据和变更行校验及 ReviewAggregator，`methodId` 为可选字段，
 只有提供适用方法的调用要求引用有效 ID。每个 PR 的臂顺序固定种子随机化并随结果保存。
 单模型基线是每个变更文件一次全类别调用，通用基线是每个文件四次无专用角色提示的类别调用，
 系统组是每个文件四次类别专用 Agent 调用。
@@ -48,7 +46,7 @@ AACR 论文中的裁判模型，只复用其文件级匹配规则。
 AACR 参考评论还带有 `Diff Level`、`File Level` 或 `Repo Level` 的 context 标记。评测器分别
 统计各 context 的位置命中和类别加位置召回；未识别或缺失的值归入 `Unknown`。这是位置诊断，
 不等同于语义裁判分数，也不会将 context 标签提供给生成审查意见的模型。批量报告记录实际
-ContextProvider 模式及配置文件 SHA-256，便于复现实验输入。
+上下文策略身份及配置文件 SHA-256，便于复现实验输入。
 
 运行脚本会在配置文件同目录生成临时 Loader YAML 副本，以保留其中相对插件路径；官方 Loader
 可能把归一化后的运行配置写回该副本，因此源配置保持不变。运行时 API Key 由根目录 `.env`

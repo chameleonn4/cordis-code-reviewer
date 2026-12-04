@@ -1,37 +1,35 @@
-import { config } from 'dotenv';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import 'dotenv/config';
 import { Context } from 'cordis';
-import { SecurityAgent } from '../src/plugins/agents/security-agent.js';
 import { AgentRegistry } from '../src/plugins/services/agent-registry.js';
 import { LLMService } from '../src/plugins/services/llm.js';
+import { ReviewBrainAgent } from '../src/plugins/agents/review-brain-agent.js';
 
-config({ path: resolve(process.cwd(), '../../.env') });
-
-async function main(): Promise<void> {
+async function main() {
   const ctx = new Context();
   ctx.plugin(AgentRegistry);
-  ctx.plugin(LLMService, { provider: 'bciflash' });
-  ctx.plugin(SecurityAgent);
-
-  try {
-    await ctx.start();
-    const result = await ctx.securityAgent!.review({
-      filePath: 'demo/vulnerable-query.ts',
-      relativePath: 'demo/vulnerable-query.ts',
-      content: `export async function findUser(db: { query(sql: string): Promise<unknown> }, id: string) {
-  return db.query("SELECT * FROM users WHERE id = '" + id + "'");
-}`,
-      extension: '.ts',
-      lines: 3,
-      size: 130,
-    });
-    console.log(JSON.stringify(result, null, 2));
-  } finally {
-    await ctx.stop();
-  }
+  ctx.plugin(LLMService, { provider: 'bcilite' });
+  ctx.plugin(ReviewBrainAgent);
+  await ctx.start();
+  const code = 'export function divide(a: number, b: number) { return a / b; }';
+  const hash = createHash('sha256').update(code).digest('hex');
+  const result = await ctx.reviewBrainAgent!.review({
+    filePath: 'src/math.ts',
+    relativePath: 'src/math.ts',
+    extension: '.ts',
+    policy: { id: 'demo', version: '1.0.0' },
+    changedLines: [1],
+    diagnostics: [],
+    snippets: [{
+      id: `file:src/math.ts:head:1-1:${hash.slice(0, 12)}`,
+      kind: 'file',
+      reason: { code: 'review-target', detail: 'demo' },
+      content: code,
+      source: { path: 'src/math.ts', side: 'head', revision: 'head', startLine: 1, endLine: 1, contentHash: hash },
+    }],
+  });
+  console.log(JSON.stringify(result, null, 2));
+  await ctx.stop();
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+main().catch(console.error);

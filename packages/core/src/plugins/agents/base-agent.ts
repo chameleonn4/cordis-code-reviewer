@@ -180,6 +180,7 @@ export abstract class BaseAgent<C extends AgentConfig = AgentConfig> extends Ser
       return {
         agentId: this.id,
         findings,
+        candidates: analysis.candidates,
         duration,
         success: true,
         llmMetrics: analysis.llmMetrics,

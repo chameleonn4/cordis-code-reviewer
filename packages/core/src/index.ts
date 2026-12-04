@@ -1,51 +1,90 @@
 export * from './types/index.js';
 export * from './types/agent.js';
+export * from './types/context.js';
+export * from './types/workflow.js';
+export * from './types/dual-system.js';
+export {
+  ANTI_HALLUCINATION_ONLY_OPTIONS,
+  EvidenceVerifierService,
+  RELAXED_VERIFY_OPTIONS,
+  verifyFinding,
+  type VerifyFindingOptions,
+} from './plugins/services/evidence-verifier.js';
 
-// Cordis plugins: model provider and shared runtime services.
-export { LLMService, type LLMConfig, type LLMProvider } from './plugins/services/llm.js';
-export { DatabaseService, type DatabaseConfig } from './plugins/services/database.js';
+// Cordis plugins: model providers and dual-system runtime services.
+export { LLMService, type LLMConfig, type LLMProvider, type LLMReasoningEffort } from './plugins/services/llm.js';
+export { JudgeLLMService } from './plugins/services/judge-llm.js';
+export { CriticLLMService } from './plugins/services/critic-llm.js';
+export {
+  Sys1DecisionService,
+  inferStage1Lang,
+  stripGitDiffHeader,
+  type Sys1DecisionConfig,
+  type Sys1HealthStatus,
+} from './plugins/services/sys1-decision.js';
+export {
+  DualSystemOrchestratorService,
+  parseUnifiedDiff,
+  mergeWaitIntervalsDuration,
+  type DualSystemReviewOptions,
+  type DualSystemReviewOutput,
+} from './plugins/services/dual-system-orchestrator.js';
+export {
+  MartianEvaluationService,
+  MARTIAN_PROFILE_CATEGORIES,
+  findingFingerprint,
+  parseDedupGroups,
+  parseJudgeMatch,
+  computeFBeta,
+  computeCalibrationMetrics,
+} from './plugins/services/martian-evaluation.js';
+export {
+  RsiEvolverService,
+  DEFAULT_DUAL_SYSTEM_SPEC,
+  DEFAULT_V3_HIGH_RECALL_SPEC,
+  DEFAULT_V4_HIGH_RECALL_SPEC,
+  diagnoseDevReport,
+  shouldPromoteCandidate,
+} from './plugins/services/rsi-evolver.js';
+export {
+  ReviewCriticService,
+  SKEPTICAL_CRITIC_SYSTEM_PROMPT,
+  type ReviewCriticOptions,
+  type ReviewCriticOutput,
+} from './plugins/services/review-critic.js';
+export {
+  RepoContextRetrieverService,
+  extractDiffSymbols,
+  extractImportSpecifiers,
+  extractBaseTypeSpecifiers,
+  resolveImportedFiles,
+  splitCodeIdentifiers,
+  rankCandidatesBM25,
+  buildPrChangeMap,
+  buildHolisticPrSiblingContext,
+  buildFileOutlineSnippet,
+  extractFindingSymbols,
+} from './plugins/services/repo-context-retriever.js';
+export {
+  buildPrTTTAuxTasks,
+  buildPrSys1Prefix,
+  buildPrSys1GatePrefix,
+  extractLocalDiffHunk,
+} from './context/ttt-task-builder.js';
+export { renderContext, traceContext, createSourceDocument } from './context/document.js';
+
 export { GitService, type GitFileChange, type GitDiffInfo } from './plugins/services/git.js';
 export { AgentRegistry } from './plugins/services/agent-registry.js';
-export { AgentManager } from './plugins/services/agent-manager.js';
-export { AgentPool } from './plugins/services/agent-pool.js';
-export { ContextProvider, type ContextProviderConfig } from './plugins/services/context-provider.js';
 export {
   ReviewAggregator,
   normalizeFindingCategory,
   type ReviewAggregatorConfig,
 } from './plugins/services/review-aggregator.js';
-export {
-  MethodMemoryService,
-  type MethodMemoryConfig,
-  type MethodSearchResult,
-} from './plugins/services/method-memory.js';
-export {
-  METHOD_CATALOG_VERSION,
-  REVIEW_METHODS,
-  type ReviewMethod,
-} from './method-memory/catalog.v1.js';
-export {
-  ReviewBaselineService,
-  type BaselineRunResult,
-  type ReviewBaselineVariant,
-} from './plugins/services/review-baseline.js';
-export {
-  AacrEvaluationService,
-  type AacrEvaluationConfig,
-  type AacrReferenceFinding,
-  type AacrFindingScore,
-  type AacrCategoryScore,
-  type AacrSemanticScore,
-} from './plugins/services/aacr-evaluation.js';
-export {
-  ExperimentDashboardService,
-  type ExperimentDashboardConfig,
-} from './plugins/dashboard/experiment-dashboard.js';
 
-// Cordis Agent plugins.
+// Cordis Agent plugins (System 2 Brain).
 export { BaseAgent } from './plugins/agents/base-agent.js';
-export { CategoryAgent } from './plugins/agents/category-agent.js';
-export { SecurityAgent } from './plugins/agents/security-agent.js';
-export { DefectAgent } from './plugins/agents/defect-agent.js';
-export { MaintainabilityAgent } from './plugins/agents/maintainability-agent.js';
-export { PerformanceAgent } from './plugins/agents/performance-agent.js';
+export {
+  ReviewBrainAgent,
+  DEFAULT_BRAIN_SYSTEM_PROMPT,
+  HIGH_RECALL_BRAIN_SYSTEM_PROMPT,
+} from './plugins/agents/review-brain-agent.js';

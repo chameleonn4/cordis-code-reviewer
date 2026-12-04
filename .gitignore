@@ -12,6 +12,7 @@ build/
 coverage/
 .vitest/
 .pytest_cache/
+**/.metrics/
 *.pyc
 
 # Environment
@@ -50,10 +51,16 @@ temp/
 __pycache__/
 
 # External benchmark data and local evaluation artifacts
-aacr-bench-main/dataset/
-aacr-bench-main/evaluation/.env
-benchmark-results/
+datasets/martian-offline/repos/
+datasets/martian-offline/runs/
+datasets/martian-offline/cache/
+datasets/codereviewer-qe/
+.data/
+model/
+services/sys1-engine/.venv/
+services/sys1-engine/checkpoints/
 packages/core/.cordis.*.yml
+packages/core/.data/memory/
 
 # Machine-local package-manager state
 .allowed-builds

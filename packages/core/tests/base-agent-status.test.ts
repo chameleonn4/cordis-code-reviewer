@@ -1,3 +1,4 @@
+import { createSourceDocument } from '../src/context/document.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { Context, Service } from 'cordis';
 import { BaseAgent } from '../src/plugins/agents/base-agent.js';
@@ -38,12 +39,7 @@ declare module 'cordis' {
 
 function makeContext(index: number): AgentContext {
   return {
-    filePath: `file-${index}.js`,
-    relativePath: `file-${index}.js`,
-    content: 'const x = 1;\n',
-    extension: '.js',
-    lines: 1,
-    size: 12,
+    ...createSourceDocument(`file-${index}.js`, 'const x = 1;\n'),
   };
 }
 

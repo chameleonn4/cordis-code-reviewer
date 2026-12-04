@@ -13,7 +13,7 @@ Context 是 Cordis 的核心，承担 5 大职责：
 ### 1. 服务容器
 
 ```typescript
-ctx.database      // DatabaseService（按需加载）
+ctx.database      // DatabaseService（默认配置必载）
 ctx.llm           // LLMService
 ctx.agentManager  // AgentManager
 ```
@@ -80,6 +80,8 @@ ctx.plugin(DatabaseService, config);
 // 使用
 ctx.database.query('SELECT * FROM users');
 ```
+
+默认运行配置 `packages/core/cordis.yml` 会加载数据库服务。PostgreSQL 连接参数使用 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `PGPASSWORD` 环境变量；数据库连接在首次查询时建立。
 
 ## Plugin - 插件
 
@@ -255,6 +257,20 @@ pnpm start:cordis
 ```
 
 > 说明：官方 Loader 负责配置读取、模块解析、插件装配、生命周期和配置刷新。配置中的 `name` 是模块路径，插件模块同时提供默认导出；正式运行从构建后的 `dist/*.js` 加载。
+
+### Harness：装载状态与任务快照
+
+代码审查的上下文策略也由 Loader 装配：`HarnessRegistryService` 保存当前 Context 中已注册的策略；
+`HarnessRuntimeService` 把 YAML 选择解析成一次审查专用的只读快照。当前注册四个独立策略：
+DiffOnlyPolicy、FilePolicy、RelatedFilePolicy、EvidenceFirstPolicy；默认选择 FilePolicy。
+每段输入都带原始行号、版本、选择原因和内容哈希，详见 [上下文策略](../context-policies.md)。
+
+每次 PR 开始时只解析一次配置，所有文件共用绑定的策略和有效参数。快照摘要进入结果与恢复身份，
+因此配置变化会让新的任务使用新身份，而当前任务仍按开始时的配置执行。插件注销会阻止新任务，
+并等待已绑定的审查任务释放策略后再清理注册项。
+
+在 `packages/core` 中使用 `pnpm harness:inspect` 检查 Loader 配置，使用 `pnpm harness:smoke`
+通过两个真实 Loader Context 与本地 mock 模型检查插件选择和独立卸载。
 
 ## 关键理解
 

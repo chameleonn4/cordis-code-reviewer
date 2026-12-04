@@ -1,0 +1,44 @@
+[
+  {
+    "iteration": 0,
+    "candidateSpecVersion": "spec-v0-baseline",
+    "parentSpecVersion": "none",
+    "promoted": true,
+    "promotionReason": "Initial baseline",
+    "devCoreF1": 0.26168224299065423,
+    "devStrictF1": 0.2828282828282828,
+    "devPrecision": 0.56,
+    "devRecall": 0.17073170731707318,
+    "devCleanSpecificity": 1,
+    "rationale": "Initial clean high-precision dual-system baseline before RSI evolution.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v2-karpo\\spec-v0-baseline.json"
+  },
+  {
+    "iteration": 1,
+    "candidateSpecVersion": "spec-v1-rsi",
+    "parentSpecVersion": "spec-v0-baseline",
+    "promoted": false,
+    "promotionReason": "Rejected: insufficient Core F1 gain (-12.03pp)",
+    "devCoreF1": 0.1414141414141414,
+    "devStrictF1": 0.15384615384615383,
+    "devPrecision": 0.4117647058823529,
+    "devRecall": 0.08536585365853659,
+    "devCleanSpecificity": 1,
+    "rationale": "The main bottleneck is low recall combined with moderate precision: the harness misses concrete logic/contract/error-path defects while emitting speculative cross-module, config, parser, and edge-case claims. The upgrade requires diff-local evidence, suppresses low-signal assumptions, and adds targeted checks for interface drift, wrong-key lookups, branch asymmetry, fallback sentinels, schema/result-shape misuse, and reachable null/empty access. A small triage increase and tighter per-file cap reduce duplicate/low-confidence noise without broadly suppressing high-confidence findings.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v2-karpo\\spec-v1-rsi.json"
+  },
+  {
+    "iteration": 2,
+    "candidateSpecVersion": "spec-v1-rsi",
+    "parentSpecVersion": "spec-v0-baseline",
+    "promoted": true,
+    "promotionReason": "Promoted: Core F1 +2.96pp, Strict F1 +1.50pp, Clean Spec +0.0pp",
+    "devCoreF1": 0.2912621359223301,
+    "devStrictF1": 0.2978723404255319,
+    "devPrecision": 0.7142857142857143,
+    "devRecall": 0.18292682926829268,
+    "devCleanSpecificity": 1,
+    "rationale": "The main bottleneck is low recall combined with moderate precision: the harness misses concrete logic/contract/error-path defects while emitting speculative cross-module, config, parser, and edge-case claims. The upgrade requires diff-local evidence, suppresses low-signal assumptions, and adds targeted checks for interface drift, wrong-key lookups, branch asymmetry, fallback sentinels, schema/result-shape misuse, and reachable null/empty access. A small triage increase and tighter per-file cap reduce duplicate/low-confidence noise without broadly suppressing high-confidence findings.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v2-karpo\\spec-v1-rsi.json"
+  }
+]

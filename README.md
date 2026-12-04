@@ -1,197 +1,150 @@
-# Cordis Code Reviewer
+# Cordis × Agnes 双系统代码审查 Agent
 
-基于 Cordis 插件架构的代码审查系统，所有 Agent 都是动态加载的插件。
+一个基于 **Cordis 插件微内核** 与 **快慢双系统协同架构** 的多语言 Pull Request 自动代码审查系统。项目用本地轻量决策模型（`karpo-decision-4B`）做前置文件分诊，用云端推理大模型（`bcilite`）做聚焦缺陷分析，再配合确定性反幻觉校验器消除编造代码的误报。
 
-当前 PR 评测主流程使用 AACR-Bench 的真实 GitHub PR，按 base/head 获取 Git diff，比较四类专用 Agent、
-单模型基线和四次通用调用基线。历史 235 个 AI 生成样本属于早期实验数据，不由 AACR 评测入口读取。
+---
 
-## AACR-Bench 评测
+## 系统架构
 
-数据划分、标签隔离、比较组定义、参数冻结要求和复现命令见
-[评测协议](docs/aacr-experiment-protocol.md)。PR 按 `githubPrUrl` 划分为开发集、验证集和最终测试集；
-当前冻结数据集共有 191 个 PR：开发集 132 个、验证集 30 个、最终测试集 29 个；不会再添加 PR。
-常规评测命令只允许开发集或验证集，最终测试须在冻结之后使用单独流程。
-
-```powershell
-pnpm benchmark:aacr -- --split development --limit 1 --offset 0 --dry-run
-pnpm benchmark:aacr -- --split development --limit 1 --variant all --thinking disabled --temperature 0.2 --max-tokens 3000 --min-confidence 0.5 --run-id dev-smoke
-pnpm test:split
+```mermaid
+flowchart LR
+    PR["输入 PR Diff"] --> RULE["基础规则过滤<br/>锁文件 / 图片 / 多语言包"]
+    RULE --> S1["System 1 本地小脑<br/>Sys1DecisionService · karpo-decision-4B<br/>单前向 A/B/C 三选一风险分诊 (RTX 5070 Ti)"]
+    S1 -- "P(skip) > 0.64<br/>纯文档 / 样式 / 模板" --> DROP["直接跳过<br/>0 Brain Tokens"]
+    S1 -- "P(skip) ≤ 0.64<br/>high 与 low 合并送审" --> S2["System 2 云端审查大脑<br/>ReviewBrainAgent · bcilite (并发 10)<br/>spec-v0 克制聚焦提示词 + 同 PR 兄弟改动摘要"]
+    S2 --> L1["纯反幻觉 L1 校验器<br/>EvidenceVerifierService<br/>仅核验引用代码在目标文件中逐字存在"]
+    L1 --> AGG["ReviewAggregator<br/>确定性去重与排序 → 输出审查报告"]
 ```
 
-正式运行要求项目根目录 `.env` 中配置 `BCIFLASH_API_KEY`。`packages/core/cordis.yml` 选择
-`bciflash` 模型插件配置，服务地址、模型名和重试默认值由对应插件配置；可选的
-`packages/core/cordis.aixj.yml` 选择 `aixj` 配置。环境变量可以覆盖模型参数。如已知供应商计费单价，可设置
-`BCIFLASH_INPUT_COST_PER_MILLION` 和 `BCIFLASH_OUTPUT_COST_PER_MILLION`；否则报告保留 Token 与耗时，
-并将成本标记为不可用。当前尚无完整 AACR-Bench 成绩。
+---
 
-## 核心特性
+## 项目背景与设计思路
 
-- ✅ **Cordis 插件架构** - Agent 通过 `ctx.plugin()` 动态加载
-- ✅ **AgentRegistry 注册表** - Agent 自注册，AgentManager 消费注册表，支持后加载与卸载
-- ✅ **依赖声明** - 通过 `static inject` / `ctx.inject()` 组合服务，而非遍历 Context
-- ✅ **并发控制** - 基于 Semaphore 的并发池管理
-- ✅ **生命周期与可逆副作用** - `ctx.effect()` / `ctx.setTimeout()` 保证插件卸载时清理干净
-- ✅ **事件驱动** - Agent 注册/卸载通过事件通知 Manager
+直接把整个 PR 丢给大模型做 Code Review 通常会遇到三个现实问题：
+1. **成本与噪音倒挂**：PR 里常混有大量 `.adoc` 文档、样式表、模板和外围配置，硬喂给云端大模型既浪费 Token，又容易在这些非核心文件上挑出无关紧要的误报。
+2. **大模型幻觉与越界**：生成式模型偶尔会凭印象改写代码、编造不存在的调用，或者把跨文件参考代码的行号张冠李戴到当前文件上。
+3. **复杂组件容易在小样本上过拟合**：如果盲目叠加微调门控、测试时训练和二次终审大模型，不仅延迟翻倍，在跨仓库泛化时还经常把真缺陷一起误杀。
 
-## 快速开始
+为此，本项目把整个审查流程拆成职责清晰、通过 Cordis 插件装配的三层协作链路：
 
-```bash
-# 克隆私有仓库（需要当前 GitHub 账号有访问权限）
-git clone https://github.com/chameleonn4/cordis-code-reviewer.git
-cd cordis-code-reviewer
+- **System 1 本地决策小脑（[sys1-decision.ts](packages/core/src/plugins/services/sys1-decision.ts) + [karpo_backend.py](services/sys1-engine/karpo_backend.py)）**  
+  采用原生双向判别式决策模型 `MachinePulseAI/karpo-decision-4B`（裁剪视觉塔后常驻显存约 `8.1 GB`），无需自回归解码，单次前向即可批量为多个文件打分。  
+  我们在分诊上采用**“三选项提示、二值执行”**设计：给模型出 `A: high / B: low / C: skip` 三选一选择题，因为 Softmax 要求三项概率之和为 `100%`，中间项 `B: low`（辅助代码/测试代码）会吸收掉原本容易被误推向跳过的灰色文件，把 `P(skip)` 纯化为只针对纯文档、样式与模板；下游执行时将 `high` 和 `low` 统一送大脑审查，仅跳过 `P(skip) > 0.64` 的低价值文件。
+- **System 2 聚焦审查大脑（[review-brain-agent.ts](packages/core/src/plugins/agents/review-brain-agent.ts)）**  
+  采用 `spec-v0-baseline` 精准克制提示词，只盯四类实质性硬伤（功能逻辑错误、安全漏洞、并发与资源泄漏、数据/接口契约破坏），明确禁止报代码风格与猜测性防御建议，鼓励干净代码返回空数组 `[]`，并在 2–6 个文件的小中型 PR 上轻量附带同 PR 兄弟文件的 Diff 供核对接口契约。
+- **纯反幻觉 L1 校验器（[evidence-verifier.ts](packages/core/src/plugins/services/evidence-verifier.ts)）**  
+  只做一件事：检查大脑引用的代码片段（`evidence`）折叠空白后是否在当前目标文件源码中逐字真实存在。取消了死板的 `±3` 行改动距离拦截，既能 100% 拦住凭空编造和串文件幻觉，又不会误杀跨行联动的真缺陷。
+- **工程调度底座（[llm.ts](packages/core/src/plugins/services/llm.ts) + [cordis.yml](packages/core/cordis.yml)）**  
+  所有服务（检索、分诊、审查、校验、聚合、评测裁判）均以 Cordis `Service` 插件方式声明式装配，共享进程级 TCP AIMD 并发控制（遇 429 自动降速与错峰重试）和精确扣除外部等待的净耗时度量。
 
-# 安装依赖
+---
+
+## 实验演进：我们做了哪些实验，为什么要做这么多轮？
+
+这个项目的最终架构并不是一开始拍脑袋定出来的，而是经历了 **V2 → V3 → V4 → 最终极简版（`v1.0.0`）** 四轮系统性消融，遵循“**先做加法探索上限，再靠盲测数据做减法**”的思路收敛出来的。
+
+所有端到端实验均在 **Martian Offline Code Review Benchmark**（50 个真实多语言 GitHub PR，涵盖 TypeScript / Python / Go / Ruby / Java，配 16 个无缺陷 Clean PR 客观负样本；严格按 Dev 33 PR / Frozen Test 33 PR 切分，0% Test 泄露）上完成：
+
+### 1. 四轮探索与架构裁剪脉络
+
+| 阶段 | 核心尝试 | Frozen Test 关键结论 | 留给最终版的经验 / 取舍 |
+| :--- | :--- | :--- | :--- |
+| **V2 双系统基线** | 引入 `karpo-decision-4B` 三级路由 + 6 层 LoRA 校准 + 在线 RMSNorm TTT + RSI 演化（[报告](reports/martian-v2-ablation-report.md)） | 原生决策模型在概率校准（ECE `0.17` vs `Qwen3-4B` `0.36`）和排序（AUROC `0.69` vs `0.60`）上显著优于同尺寸生成模型；相比全仓库纯大脑节省约 `48%` Token | 验证了 `karpo-4B` 作为本地小脑的可行性；但也暴露出纯全仓库上下文 Token 翻倍、在线 TTT 带来约 `22s/PR` 延迟 |
+| **V3 高召回与温度校准** | 放开大脑提示词上限（High-Recall）+ PR 跨文件变更全景图 + 两阶段检索 + 温度缩放（[报告](reports/martian-v3-ablation-report.md)） | Core Recall 从 `30.3%` 推高至 `52.6%`；**无 TTT 的 `V3-FAST` 在 F1（`36.5%`）、Brier（`0.219`）和耗时（`41.0s`）上全面反超带 TTT 的 `V3-COEVOLVED`** | 实证**砍掉在线 RMSNorm TTT**；同时发现全覆盖高召回提示词会导致误报暴涨 |
+| **V4 对抗式 Critic 与两阶段微调** | 新增 `bciflash` PR 级对抗终审 Critic + 128K 多语言检索 + 微软 `CodeReviewer QE` 跨数据集微调（[记录](docs/v4-optimization-and-personalization-plan.md)） | Critic 在 Dev 上将 F1 推至 `43.0%`，但迁移到 Test 时 AUROC 下滑、误杀 `16` 个真缺陷且耗时飙至 `143.6s`；同时发现微软微调权重在同域 AUROC 升至 `0.750`，但在 Martian Dev 真实缺陷分诊上反跌至 `0.599`（因原数据将大量风格评论标为正样本） | 实证**砍掉后置重型 Critic 与同集调参阈值**；放弃有标签偏移的外部微调，改用零样本原生 Karpo（Martian Dev 真实缺陷 `AUROC = 0.7555`）+ 稳健阈值平移（`0.64`） |
+| **最终版 `v1.0.0`（W11 C1）** | 回归极简：**零样本 Karpo 前置分诊（`tau=0.64`）+ `E0` 克制大脑 + 纯反幻觉 L1**（[报告](docs/W11-C1-组会验收证明与实验报告.md)） | 在 `bcilab-pro` 裁判拉丁方交错盲测下取得全场最高 **Strict F1 `45.5%`（`+11.0pp` 统计显著）**、**Core F1 `42.0%`**，误报直降 `26%`，额外跳过 9 个非核心文件 **0 漏杀** | 确定最终交付架构：零训练过拟合风险、低延迟、高信噪比 |
+
+### 2. 最终定型版本（`v1.0.0`）Frozen Test 对照结果
+
+测试条件：33 个 Frozen Test PR（25 个含专家 Golden 缺陷 PR + 8 个 Clean PR），拉丁方 PR 级交错配对，统一使用 `bcilite` 大脑（并发 10）、`spec-v0-baseline` 提示词、纯反幻觉 L1 与 `bcilab-pro` 独立裁判（并发 4），配 2,000 次配对 Bootstrap 95% 置信区间：
+
+| 方案 | Strict P / R / **F1** | Core P / R / **F1** | Core TP / FP / FN | 文件跳过率 | 平均 Brain Tokens / PR | 中位净耗时 (P50) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`C1-E0`（单系统基线）** | 32.4% / 36.9% / **34.5%** | 34.2% / 34.2% / **34.2%** | 26 / 50 / 50 | 4.3% (12/282) | 25,182 | 23.1s |
+| **`C1-KARPO`（最终极简双系统）** | **44.8%** / **46.2%** / **45.5%** | **44.8%** / **39.5%** / **42.0%** | **30** / **37** / 46 | **7.4% (21/282)** | **24,229 (-3.8%)** | **22.2s (-4.0%)** |
+| **配对差值 (95% CI)** | **+11.0pp** `[+2.3, +18.5]` | **+7.8pp** `[-1.1, +15.8]` | **ΔP: +10.6pp** `[+2.0, +19.8]` | 多跳 9 文件（**0 漏杀**） | `[-9.5%, +1.0%]` | 本地分诊 1.9s/PR |
+
+> 在含升级文档或样式模板的 PR 上收益尤其直观：例如 `clean-keycloak-55302` 自动跳过 `.adoc` 文档，单次节省 **`43.2%`** Brain Token 并直接消除单系统基线的误报；`martian-keycloak-04` 跳过 3 份配置文档节省 **`17.9%`** Token。
+
+---
+
+## 快速开始与使用指南
+
+### 1. 环境要求
+- **Node.js** `>= 20` 与 **pnpm**（运行 Cordis 主框架、审查编排与评测）
+- **Python 3.11+ 与支持 CUDA 的显卡**（可选，用于本地运行 `karpo-decision-4B` 小脑，常驻约 `8.1 GB` 显存；不启动本地服务时也可通过 `C1-E0` 单系统模式运行）
+
+### 2. 安装依赖并运行单元测试（无需 API Key）
+```powershell
 pnpm install
 
-# 构建
-pnpm build
-
-# 运行演示
-pnpm demo
+# 运行全部 9 个测试文件（89 项用例：Cordis 生命周期、反幻觉 L1、调度与限流等）
+Set-Location packages/core
+node node_modules/vitest/vitest.mjs run
+Set-Location ../..
 ```
 
-调用真实模型前，将根目录 `.env.example` 复制为 `.env`，填入对应供应商的 API Key。
-默认 `bciflash` 配置使用实验室内网服务，运行时需要能访问该网络；配置说明见
-[快速开始](docs/GETTING-STARTED.md)。构建和单元测试无需 API Key。
+### 3. 配置环境变量
+复制 `.env.example` 为 `.env`，按实际使用的模型通道填写密钥：
+```env
+# System 2 审查大脑与独立裁判（支持 bcilite / bcilabpro / deepseek / OpenAI 兼容接口）
+BCILAB_LITE_KEY=your_brain_api_key
+BCILAB_PRO_KEY=your_judge_api_key
+JUDGE_LLM_PROVIDER=bcilabpro
 
-```bash
-pnpm --filter @cordis-reviewer/core typecheck
-pnpm test
-pnpm test:split
+# 本地 System 1 小脑服务地址
+SYS1_ENDPOINT=http://127.0.0.1:8765
 ```
 
-### 仓库内容与本地数据
+### 4. 启动本地 System 1 小脑服务
+将 `MachinePulseAI/karpo-decision-4B` 权重下载至 `model/karpo-decision-4B/` 后启动推理服务：
+```powershell
+$env:SYS1_BACKEND='karpo'
+$env:SYS1_MODEL_PATH='D:\path\to\cordis-code-reviewer\model\karpo-decision-4B'
+services\sys1-engine\.venv\Scripts\python.exe -u services\sys1-engine\server.py
+```
+启动后访问 `http://127.0.0.1:8765/health` 返回 `status: "ok"` 即就绪。
 
-仓库包含源码、测试、Cordis 配置、pnpm 锁文件、Loader 补丁和项目文档。
-`.env`、依赖目录、构建产物、测试缓存、原始评测数据及 `benchmark-results/` 均被忽略。
-新克隆的仓库不包含冻结的 191 PR 清单、参考文件或 Git 对象缓存；运行 AACR 评测前需单独恢复这些本地数据，
-详见 [评测划分](docs/aacr-evaluation-split.md)。
+### 5. 运行审查演示与复现最终对照实验
+```powershell
+# 1) 启动 Cordis 官方插件底座自检
+pnpm start:cordis
 
-`aacr-bench-main/` 保留 AACR-Bench 的评测工具、文档和原始许可证；第三方内容遵循其
-[Apache-2.0 许可证](aacr-bench-main/LICENSE)。父目录中的项目备份不属于本仓库。
+# 2) 准备 Martian 离线基准数据集
+node scripts/prepare-martian-dataset.mjs
 
-## 架构设计
+# 3) 复现最终版单系统 (C1-E0) vs 极简双系统 (C1-KARPO) 交错配对测试
+$env:JUDGE_LLM_PROVIDER='bcilabpro'
+node --env-file=.env --expose-internals --import tsx packages/core/scripts/benchmark-martian.ts `
+  --interleaved C1-E0,C1-KARPO --split test --concurrency 10
 
-### Cordis 插件系统
-
-所有 Agent 都继承自 `Service`，作为 Cordis 插件加载：
-
-```typescript
-import { Context, Service } from 'cordis';
-
-// 定义 Agent（继承 BaseAgent / Service）
-class SecurityAgent extends BaseAgent {
-  // 服务名由 Cordis 读取，必须与 config.id 一致
-  static [Service.provide] = 'securityAgent';
-
-  constructor(ctx: Context, config?: Partial<AgentConfig>) {
-    super(ctx, {
-      id: 'securityAgent',
-      name: '安全检查Agent',
-      description: '检查SQL注入、XSS等安全问题',
-      ...config,
-    });
-  }
-}
-
-// 扩展 Context 类型
-declare module 'cordis' {
-  interface Context {
-    securityAgent?: SecurityAgent;
-  }
-}
-
-// 加载插件（并发数由 AgentManager 统一配置）
-ctx.plugin(SecurityAgent);
-
-// 使用
-ctx.securityAgent.review(context);
+# 4) 计算 2,000 次配对 Bootstrap 95% 置信区间并提取典型案例
+node scripts/summarize-w11-c1.mjs
 ```
 
-### 注册与发现机制
+---
 
-Agent 通过 `AgentRegistry` 自注册，AgentManager 只消费注册表，不再扫描 Context：
+## 项目目录与文档导航
 
-```typescript
-// 注册表是唯一事实来源
-ctx.plugin(AgentRegistry);
-
-// 加载当前 PR 审查使用的四个 Agent；卸载时自动注销
-ctx.plugin(DefectAgent);
-ctx.plugin(SecurityAgent);
-ctx.plugin(MaintainabilityAgent);
-ctx.plugin(PerformanceAgent);
-
-// AgentManager 注入 registry，加载顺序不影响结果
-ctx.plugin(AgentManager, { defaultConcurrency: 3 });
-
-await ctx.start();
-await ctx.agentManager.reviewFiles(files);
-
-// 运行期新增 / 卸载 Agent 也会同步到 Manager
-const scope = ctx.plugin(PerformanceAgent);
-scope.dispose();
-```
-
-### 并发控制
-
-并发策略只由 AgentManager 配置，Agent 本身不持有并发数：
-
-```typescript
-ctx.plugin(AgentManager, {
-  // 所有 Agent 的默认并发数（必填）
-  defaultConcurrency: 5,
-  // 按 Agent ID 覆盖
-  agentConcurrency: {
-    securityAgent: 2,
-  },
-});
-```
-
-每个 Agent 仍会得到独立的并发池（AgentPool），但池的大小来自上面这一个配置源，代码里没有第二套默认值或覆盖链。
-
-### 模型插件
-
-`LLMService` 是统一的 Cordis 模型插件。通过 Loader 配置中的 `provider` 选择 `bciflash` 或 `aixj`，两种配置使用同一个插件实现；切换配置文件即可更换服务端点、模型默认值和重试策略：
-
-```yaml
-- id: llm
-  name: ./dist/plugins/services/llm.js
-  config:
-    provider: aixj
-```
-
-默认配置使用 `bciflash`；可选配置为 `packages/core/cordis.aixj.yml`。API Key 通过根目录 `.env` 的 `BCIFLASH_API_KEY` 或 `AIXJ_API_KEY` 提供。`DatabaseService` 也保留为可按需加载的 Cordis 插件，不加入默认配置，因此不需要数据库的评测流程不会被数据库连接阻塞。
-
-## 项目结构
-
-```
+```text
 cordis-code-reviewer/
 ├── packages/core/
-│   ├── src/
-│   │   ├── plugins/         # 所有可加载的 Cordis 插件
-│   │   │   ├── agents/      # 缺陷、安全、可维护性、性能 Agent
-│   │   │   ├── services/    # 注册、调度、LLM、Git、数据库、评测等服务
-│   │   │   └── dashboard/   # 评测面板插件
-│   │   ├── method-memory/   # 审查方法目录数据
-│   │   ├── types/           # 类型定义
-│   │   └── utils/           # 通用工具
-│   ├── tests/               # 单元与插件生命周期测试
-│   └── demo/                # 演示代码
-├── scripts/                 # AACR 数据拆分、代码缓存与环境工具
-├── benchmark-results/       # 本地 AACR 数据缓存与运行报告（由 .gitignore 排除）
-└── docs/                    # 当前架构、评测协议与项目记录
+│   ├── cordis.yml                                # Cordis 声明式插件装配清单
+│   ├── src/plugins/services/
+│   │   ├── dual-system-orchestrator.ts           # 双系统主编排器（分诊 → 审查 → L1 → 聚合）
+│   │   ├── sys1-decision.ts                      # System 1 本地小脑客户端与分诊路由
+│   │   ├── evidence-verifier.ts                  # L1 确定性反幻觉校验器
+│   │   ├── llm.ts / judge-llm.ts                 # TCP AIMD 并发调度与独立裁判通道
+│   │   └── martian-evaluation.ts                 # 去重、语义对齐裁判与评测统计
+│   ├── src/plugins/agents/review-brain-agent.ts  # System 2 审查大脑与提示词模板
+│   ├── scripts/benchmark-martian.ts              # 离线基准与拉丁方交错评测入口
+│   └── tests/                                    # 9 组单元测试（89 项用例）
+├── services/sys1-engine/                         # Python FastAPI 本地决策引擎（karpo-4B）
+├── scripts/summarize-w11-c1.mjs                  # 配对 Bootstrap 统计与案例提取脚本
+├── reports/
+│   ├── martian-v2-ablation-report.md             # V2 六组消融实验报告
+│   └── martian-v3-ablation-report.md             # V3 高召回与温度校准消融报告
+└── docs/
+    ├── W11-C1-组会验收证明与实验报告.md           # 最终定型版本完整实验与答辩验收文档
+    └── v4-optimization-and-personalization-plan.md # V4 探索与反事实分析记录
 ```
-
-## 文档
-
-- [快速开始](docs/GETTING-STARTED.md) - 环境配置和启动指南
-- [文档索引](docs/README.md) - 当前架构资料与历史记录说明
-- [开发计划（历史记录）](docs/development-plan.md) - 早期项目时间线
-- [Cordis 核心概念](docs/architecture/cordis-core-concepts.md) - Cordis 框架详解
-- [并发控制分析](docs/architecture/agent-concurrency-analysis.md) - Semaphore 机制
-- [AgentPool 实现](docs/architecture/agent-pool-implementation.md) - 并发池设计
-
-## License
-
-MIT

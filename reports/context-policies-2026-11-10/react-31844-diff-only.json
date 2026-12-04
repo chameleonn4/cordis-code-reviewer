@@ -1,0 +1,948 @@
+{
+  "harness": {
+    "schemaVersion": 1,
+    "specId": "local-development",
+    "context": {
+      "id": "diff-only",
+      "version": "1.0.0",
+      "config": {
+        "previousVersion": true
+      }
+    },
+    "identityHash": "9040561834bcc57143123b857c5257252e068d2996ef2d65175e012b5f563918"
+  },
+  "repositoryPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\benchmark-results\\aacr-code-cache\\repositories\\facebook__react.git",
+  "contexts": [
+    {
+      "document": {
+        "filePath": "packages/react/src/__tests__/ReactChildren-test.js",
+        "relativePath": "packages/react/src/__tests__/ReactChildren-test.js",
+        "extension": ".js",
+        "policy": {
+          "id": "diff-only",
+          "version": "1.0.0"
+        },
+        "snippets": [
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:13-25:b53f3e7e4fb2",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 13,
+              "endLine": 25,
+              "contentHash": "b53f3e7e4fb23d9fbd77ee3512e1ddc4e9a7c0d28be5d9738dbc4482b060a042",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "  let React;\n  let ReactDOMClient;\n  let act;\n  let assertConsoleErrorDev;\n\n  beforeEach(() => {\n    jest.resetModules();\n    React = require('react');\n    ReactDOMClient = require('react-dom/client');\n    ({act, assertConsoleErrorDev} = require('internal-test-utils'));\n  });\n\n  it('should support identity for simple', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:332-347:00bd82161162",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 332,
+              "endLine": 347,
+              "contentHash": "00bd82161162a0af437500b882cd6d40983165dca52df3c165972853dcdd0943",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "      callback.mockClear();\n    }\n\n    const instance = <div>{threeDivIterable}</div>;\n    assertConsoleErrorDev(\n      // With the flag on this doesn't warn eagerly but only when rendered\n      gate(flag => flag.enableOwnerStacks)\n        ? []\n        : [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the top-level render call using <div>. See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ],\n    );\n\n    React.Children.forEach(instance.props.children, callback, context);",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:362-377:6d37a42c30cb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 362,
+              "endLine": 377,
+              "contentHash": "6d37a42c30cb5ae4c67242259ef3712d57e2c9a8fba7f945b6daace737023259",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(instance);\n    });\n    assertConsoleErrorDev([\n      'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n        'Check the top-level render call using <div>. It was passed a child from div.' +\n        ' See https://react.dev/link/warning-keys for more information.\\n' +\n        '    in div (at **)' +\n        (gate(flag => flag.enableOwnerStacks) ? '' : '\\n    in div (at **)'),\n    ]);\n  });\n\n  it('should be called for each child in an iterable with keys', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:887-915:7b1baeb1c7e7",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 887,
+              "endLine": 915,
+              "contentHash": "7b1baeb1c7e7e328b9338b2e802f204871f711b2179e64c7ee18c02c7bffe20a",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingMappedChildren>\n          {[<div />]}\n        </ComponentRenderingMappedChildren>,\n      );\n    });\n    assertConsoleErrorDev(\n      gate(flags => flags.enableOwnerStacks)\n        ? [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the render method of `ComponentRenderingMappedChildren`.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)\\n' +\n              '    in **/ReactChildren-test.js:**:** (at **)',\n          ]\n        : [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the top-level render call using <ComponentRenderingMappedChildren>.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ],\n    );\n  });\n\n  it('does not warn for mapped static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:925-938:7e2a5741e6a3",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 925,
+              "endLine": 938,
+              "contentHash": "7e2a5741e6a3b3e4cf06fa8a7e0d095216b2b7c8d7c5fc94f5cd5b90a2d6c50e",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingMappedChildren>\n          <div />\n          <div />\n        </ComponentRenderingMappedChildren>,\n      );\n    });\n  });\n\n  it('warns for cloned list children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:946-973:0b967057d180",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 946,
+              "endLine": 973,
+              "contentHash": "0b967057d180f0252576183700ac6b90c865dbe77b7e7b60bec872891994a89c",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingClonedChildren>\n          {[<div />]}\n        </ComponentRenderingClonedChildren>,\n      );\n    });\n    assertConsoleErrorDev(\n      gate(flags => flags.enableOwnerStacks)\n        ? [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the render method of `ComponentRenderingClonedChildren`.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ]\n        : [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the top-level render call using <ComponentRenderingClonedChildren>.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ],\n    );\n  });\n\n  it('does not warn for cloned static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:981-994:1cdd2b08186f",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 981,
+              "endLine": 994,
+              "contentHash": "1cdd2b08186fc47ac01f8ba7c4673e0a9ecb0ea08874c40e27709090e7280edb",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingClonedChildren>\n          <div />\n          <div />\n        </ComponentRenderingClonedChildren>,\n      );\n    });\n  });\n\n  it('warns for flattened list children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:998-1025:36cfb462769a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 998,
+              "endLine": 1025,
+              "contentHash": "36cfb462769ac8a6c6215859670d7c0eba04cbcca3c8bc873dbd7b8cc087dac6",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingFlattenedChildren>\n          {[<div />]}\n        </ComponentRenderingFlattenedChildren>,\n      );\n    });\n    assertConsoleErrorDev(\n      gate(flags => flags.enableOwnerStacks)\n        ? [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the render method of `ComponentRenderingFlattenedChildren`.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ]\n        : [\n            'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n              'Check the top-level render call using <ComponentRenderingFlattenedChildren>.' +\n              ' See https://react.dev/link/warning-keys for more information.\\n' +\n              '    in div (at **)',\n          ],\n    );\n  });\n\n  it('does not warn for flattened static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1029-1042:7a5abc545c62",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1029,
+              "endLine": 1042,
+              "contentHash": "7a5abc545c626a5100048e7102957e2f0204c2fd82485be275ec8c5be0cf5c25",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await act(() => {\n      root.render(\n        <ComponentRenderingFlattenedChildren>\n          <div />\n          <div />\n        </ComponentRenderingFlattenedChildren>,\n      );\n    });\n  });\n\n  it('should escape keys', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1195-1210:fafd426de519",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1195,
+              "endLine": 1210,
+              "contentHash": "fafd426de5198c18c55c209082383b44d0b99f04ba95621b11063f787c91d956",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "\n      const container = document.createElement('div');\n      const root = ReactDOMClient.createRoot(container);\n      await act(() => {\n        root.render(<ComponentReturningArray />);\n      });\n      assertConsoleErrorDev([\n        'Each child in a list should have a unique \"key\" prop.' +\n          '\\n\\nCheck the top-level render call using <ComponentReturningArray>. It was passed a child from ComponentReturningArray. ' +\n          'See https://react.dev/link/warning-keys for more information.' +\n          '\\n    in div (at **)' +\n          '\\n    in ComponentReturningArray (at **)',\n      ]);\n    });\n\n    it('does not warn when there are keys on elements in a fragment', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1224-1238:9ed70fc9a009",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1224,
+              "endLine": 1238,
+              "contentHash": "9ed70fc9a0090efa1c7fb6f87a0c1a1354f77bdd8f477b3b650983c04e591981",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "content": "    it('warns for keys for arrays at the top level', async () => {\n      const container = document.createElement('div');\n      const root = ReactDOMClient.createRoot(container);\n      await act(() => {\n        root.render([<div />, <div />]);\n      });\n      assertConsoleErrorDev([\n        'Each child in a list should have a unique \"key\" prop.' +\n          '\\n\\nCheck the top-level render call using <Root>. ' +\n          'See https://react.dev/link/warning-keys for more information.' +\n          '\\n    in div (at **)',\n      ]);\n    });\n  });\n});",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:13-24:1f648c141ded",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 13,
+              "endLine": 24,
+              "contentHash": "1f648c141ded6ec22409a7a32b1cf01ab7e4027c4726d81eaf047006e1401023",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "  let React;\n  let ReactDOMClient;\n  let act;\n\n  beforeEach(() => {\n    jest.resetModules();\n    React = require('react');\n    ReactDOMClient = require('react-dom/client');\n    act = require('internal-test-utils').act;\n  });\n\n  it('should support identity for simple', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:331-344:d3bc8d79a93a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 331,
+              "endLine": 344,
+              "contentHash": "d3bc8d79a93aefc97fcb967ba7ff3814e958038311d21cad4b665189983a6335",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "      callback.mockClear();\n    }\n\n    let instance;\n    expect(() => {\n      instance = <div>{threeDivIterable}</div>;\n    }).toErrorDev(\n      // With the flag on this doesn't warn eagerly but only when rendered\n      gate(flag => flag.enableOwnerStacks)\n        ? []\n        : ['Each child in a list should have a unique \"key\" prop.'],\n    );\n\n    React.Children.forEach(instance.props.children, callback, context);",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:359-369:fd83ba9d0c30",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 359,
+              "endLine": 369,
+              "contentHash": "fd83ba9d0c30975f68298d7a9fbf5702ca4a52c90f56e06fef6b970105e057a9",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(instance);\n      });\n    }).toErrorDev('Each child in a list should have a unique \"key\" prop.');\n  });\n\n  it('should be called for each child in an iterable with keys', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:879-893:2569b1fe27a5",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 879,
+              "endLine": 893,
+              "contentHash": "2569b1fe27a5233b7635a717864187ba9a20d5d9dd3c7ccfd2642219ecb5963c",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingMappedChildren>\n            {[<div />]}\n          </ComponentRenderingMappedChildren>,\n        );\n      });\n    }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n  });\n\n  it('does not warn for mapped static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:903-918:142efdb9d626",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 903,
+              "endLine": 918,
+              "contentHash": "142efdb9d626bc5faf7464264a2a6192d4b1417c78d892ea3525187e8dc035fc",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingMappedChildren>\n            <div />\n            <div />\n          </ComponentRenderingMappedChildren>,\n        );\n      });\n    }).toErrorDev([]);\n  });\n\n  it('warns for cloned list children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:926-940:5cf508efca05",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 926,
+              "endLine": 940,
+              "contentHash": "5cf508efca05b737ed91d546cf7cbfe4ac371dadd2661b443075e6d877dc049b",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingClonedChildren>\n            {[<div />]}\n          </ComponentRenderingClonedChildren>,\n        );\n      });\n    }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n  });\n\n  it('does not warn for cloned static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:948-963:6dfadbe988bb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 948,
+              "endLine": 963,
+              "contentHash": "6dfadbe988bb099a4bec0509275f0f8c1ba719ea6af95060a0d6ffbb26fd61d3",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingClonedChildren>\n            <div />\n            <div />\n          </ComponentRenderingClonedChildren>,\n        );\n      });\n    }).toErrorDev([]);\n  });\n\n  it('warns for flattened list children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:967-981:8afddbccef97",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 967,
+              "endLine": 981,
+              "contentHash": "8afddbccef97fa6e492ffa62ae825c591c7bad5878727a108efe1d83aecba19b",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingFlattenedChildren>\n            {[<div />]}\n          </ComponentRenderingFlattenedChildren>,\n        );\n      });\n    }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n  });\n\n  it('does not warn for flattened static children without keys', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:985-1000:2bbf5611fafb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 985,
+              "endLine": 1000,
+              "contentHash": "2bbf5611fafb6f8c17fb102f58f1a2625a0efb886dc39ab4c59d5a63625c4dfc",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n    const container = document.createElement('div');\n    const root = ReactDOMClient.createRoot(container);\n    await expect(async () => {\n      await act(() => {\n        root.render(\n          <ComponentRenderingFlattenedChildren>\n            <div />\n            <div />\n          </ComponentRenderingFlattenedChildren>,\n        );\n      });\n    }).toErrorDev([]);\n  });\n\n  it('should escape keys', () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:1153-1170:a39ea4e0bb0a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1153,
+              "endLine": 1170,
+              "contentHash": "a39ea4e0bb0a1f5ef0010ea28dc726fffae45d048f266d4a60b553efc6404be2",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "\n      const container = document.createElement('div');\n      const root = ReactDOMClient.createRoot(container);\n      await expect(async () => {\n        await act(() => {\n          root.render(<ComponentReturningArray />);\n        });\n      }).toErrorDev(\n        '' +\n          'Each child in a list should have a unique \"key\" prop.' +\n          '\\n\\nCheck the top-level render call using <ComponentReturningArray>. It was passed a child from ComponentReturningArray. ' +\n          'See https://react.dev/link/warning-keys for more information.' +\n          '\\n    in div (at **)' +\n          '\\n    in ComponentReturningArray (at **)',\n      );\n    });\n\n    it('does not warn when there are keys on elements in a fragment', async () => {",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:1184-1200:d78ace81c10a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1184,
+              "endLine": 1200,
+              "contentHash": "d78ace81c10a390e39c7301fedc426d08f610387543ac9c2b46f90da888ae37f",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "content": "    it('warns for keys for arrays at the top level', async () => {\n      const container = document.createElement('div');\n      const root = ReactDOMClient.createRoot(container);\n      await expect(async () => {\n        await act(() => {\n          root.render([<div />, <div />]);\n        });\n      }).toErrorDev(\n        '' +\n          'Each child in a list should have a unique \"key\" prop.' +\n          '\\n\\nCheck the top-level render call using <Root>. ' +\n          'See https://react.dev/link/warning-keys for more information.' +\n          '\\n    in div (at **)',\n      );\n    });\n  });\n});",
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            }
+          }
+        ],
+        "diagnostics": [],
+        "changeType": "modified",
+        "changedLines": [
+          16,
+          22,
+          335,
+          336,
+          340,
+          341,
+          342,
+          343,
+          344,
+          365,
+          366,
+          367,
+          368,
+          369,
+          370,
+          371,
+          372,
+          373,
+          374,
+          890,
+          891,
+          892,
+          893,
+          894,
+          895,
+          896,
+          897,
+          898,
+          899,
+          900,
+          901,
+          902,
+          903,
+          904,
+          905,
+          906,
+          907,
+          908,
+          909,
+          910,
+          911,
+          912,
+          928,
+          929,
+          930,
+          931,
+          932,
+          933,
+          934,
+          935,
+          949,
+          950,
+          951,
+          952,
+          953,
+          954,
+          955,
+          956,
+          957,
+          958,
+          959,
+          960,
+          961,
+          962,
+          963,
+          964,
+          965,
+          966,
+          967,
+          968,
+          969,
+          970,
+          984,
+          985,
+          986,
+          987,
+          988,
+          989,
+          990,
+          991,
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1198,
+          1199,
+          1200,
+          1201,
+          1202,
+          1207,
+          1227,
+          1228,
+          1229,
+          1230,
+          1231,
+          1235
+        ],
+        "additions": 122,
+        "deletions": 84,
+        "repository": {
+          "repositoryPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\benchmark-results\\aacr-code-cache\\repositories\\facebook__react.git",
+          "baseCommit": "8f92ea467e2672a436e3e032299d5230d03187ed",
+          "headCommit": "59812014eb10e8c0aec7e1890e38dbc22951caab",
+          "changedFiles": [
+            "packages/react/src/__tests__/ReactChildren-test.js"
+          ]
+        }
+      },
+      "trace": {
+        "policy": "diff-only",
+        "version": "1.0.0",
+        "documentHash": "b8f0eedf48032e9710269ac3776e9d30f35c2a95be5f52e5cc8ddee90422d51d",
+        "files": [
+          "packages/react/src/__tests__/ReactChildren-test.js"
+        ],
+        "snippets": [
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:13-25:b53f3e7e4fb2",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 13,
+              "endLine": 25,
+              "contentHash": "b53f3e7e4fb23d9fbd77ee3512e1ddc4e9a7c0d28be5d9738dbc4482b060a042",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 0,
+            "bytes": 328
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:332-347:00bd82161162",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 332,
+              "endLine": 347,
+              "contentHash": "00bd82161162a0af437500b882cd6d40983165dca52df3c165972853dcdd0943",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 1,
+            "bytes": 586
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:362-377:6d37a42c30cb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 362,
+              "endLine": 377,
+              "contentHash": "6d37a42c30cb5ae4c67242259ef3712d57e2c9a8fba7f945b6daace737023259",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 2,
+            "bytes": 626
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:887-915:7b1baeb1c7e7",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 887,
+              "endLine": 915,
+              "contentHash": "7b1baeb1c7e7e328b9338b2e802f204871f711b2179e64c7ee18c02c7bffe20a",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 3,
+            "bytes": 1112
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:925-938:7e2a5741e6a3",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 925,
+              "endLine": 938,
+              "contentHash": "7e2a5741e6a3b3e4cf06fa8a7e0d095216b2b7c8d7c5fc94f5cd5b90a2d6c50e",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 4,
+            "bytes": 363
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:946-973:0b967057d180",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 946,
+              "endLine": 973,
+              "contentHash": "0b967057d180f0252576183700ac6b90c865dbe77b7e7b60bec872891994a89c",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 5,
+            "bytes": 1046
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:981-994:1cdd2b08186f",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 981,
+              "endLine": 994,
+              "contentHash": "1cdd2b08186fc47ac01f8ba7c4673e0a9ecb0ea08874c40e27709090e7280edb",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 6,
+            "bytes": 366
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:998-1025:36cfb462769a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 998,
+              "endLine": 1025,
+              "contentHash": "36cfb462769ac8a6c6215859670d7c0eba04cbcca3c8bc873dbd7b8cc087dac6",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 7,
+            "bytes": 1061
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1029-1042:7a5abc545c62",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1029,
+              "endLine": 1042,
+              "contentHash": "7a5abc545c626a5100048e7102957e2f0204c2fd82485be275ec8c5be0cf5c25",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 8,
+            "bytes": 338
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1195-1210:fafd426de519",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1195,
+              "endLine": 1210,
+              "contentHash": "fafd426de5198c18c55c209082383b44d0b99f04ba95621b11063f787c91d956",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 9,
+            "bytes": 696
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:head:1224-1238:9ed70fc9a009",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1224,
+              "endLine": 1238,
+              "contentHash": "9ed70fc9a0090efa1c7fb6f87a0c1a1354f77bdd8f477b3b650983c04e591981",
+              "side": "head",
+              "revision": "59812014eb10e8c0aec7e1890e38dbc22951caab"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a head diff hunk"
+            },
+            "order": 10,
+            "bytes": 552
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:13-24:1f648c141ded",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 13,
+              "endLine": 24,
+              "contentHash": "1f648c141ded6ec22409a7a32b1cf01ab7e4027c4726d81eaf047006e1401023",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 11,
+            "bytes": 276
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:331-344:d3bc8d79a93a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 331,
+              "endLine": 344,
+              "contentHash": "d3bc8d79a93aefc97fcb967ba7ff3814e958038311d21cad4b665189983a6335",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 12,
+            "bytes": 418
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:359-369:fd83ba9d0c30",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 359,
+              "endLine": 369,
+              "contentHash": "fd83ba9d0c30975f68298d7a9fbf5702ca4a52c90f56e06fef6b970105e057a9",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 13,
+            "bytes": 360
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:879-893:2569b1fe27a5",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 879,
+              "endLine": 893,
+              "contentHash": "2569b1fe27a5233b7635a717864187ba9a20d5d9dd3c7ccfd2642219ecb5963c",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 14,
+            "bytes": 482
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:903-918:142efdb9d626",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 903,
+              "endLine": 918,
+              "contentHash": "142efdb9d626bc5faf7464264a2a6192d4b1417c78d892ea3525187e8dc035fc",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 15,
+            "bytes": 433
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:926-940:5cf508efca05",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 926,
+              "endLine": 940,
+              "contentHash": "5cf508efca05b737ed91d546cf7cbfe4ac371dadd2661b443075e6d877dc049b",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 16,
+            "bytes": 482
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:948-963:6dfadbe988bb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 948,
+              "endLine": 963,
+              "contentHash": "6dfadbe988bb099a4bec0509275f0f8c1ba719ea6af95060a0d6ffbb26fd61d3",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 17,
+            "bytes": 436
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:967-981:8afddbccef97",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 967,
+              "endLine": 981,
+              "contentHash": "8afddbccef97fa6e492ffa62ae825c591c7bad5878727a108efe1d83aecba19b",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 18,
+            "bytes": 491
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:985-1000:2bbf5611fafb",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 985,
+              "endLine": 1000,
+              "contentHash": "2bbf5611fafb6f8c17fb102f58f1a2625a0efb886dc39ab4c59d5a63625c4dfc",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 19,
+            "bytes": 408
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:1153-1170:a39ea4e0bb0a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1153,
+              "endLine": 1170,
+              "contentHash": "a39ea4e0bb0a1f5ef0010ea28dc726fffae45d048f266d4a60b553efc6404be2",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 20,
+            "bytes": 740
+          },
+          {
+            "id": "diff:packages/react/src/__tests__/ReactChildren-test.js:base:1184-1200:d78ace81c10a",
+            "kind": "diff",
+            "source": {
+              "path": "packages/react/src/__tests__/ReactChildren-test.js",
+              "startLine": 1184,
+              "endLine": 1200,
+              "contentHash": "d78ace81c10a390e39c7301fedc426d08f610387543ac9c2b46f90da888ae37f",
+              "side": "base",
+              "revision": "8f92ea467e2672a436e3e032299d5230d03187ed"
+            },
+            "reason": {
+              "code": "diff-hunk",
+              "detail": "Original source lines represented by a base diff hunk"
+            },
+            "order": 21,
+            "bytes": 596
+          }
+        ],
+        "diagnostics": []
+      },
+      "rendered": "File: packages/react/src/__tests__/ReactChildren-test.js\nPolicy: diff-only@1.0.0\nChange type: modified\nChanged lines: 16, 22, 335, 336, 340, 341, 342, 343, 344, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 928, 929, 930, 931, 932, 933, 934, 935, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 984, 985, 986, 987, 988, 989, 990, 991, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039, 1198, 1199, 1200, 1201, 1202, 1207, 1227, 1228, 1229, 1230, 1231, 1235\n\n[1] diff:packages/react/src/__tests__/ReactChildren-test.js:head:13-25:b53f3e7e4fb2\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 13-25\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: b53f3e7e4fb23d9fbd77ee3512e1ddc4e9a7c0d28be5d9738dbc4482b060a042\n<source>\n13 |   let React;\n14 |   let ReactDOMClient;\n15 |   let act;\n16 |   let assertConsoleErrorDev;\n17 | \n18 |   beforeEach(() => {\n19 |     jest.resetModules();\n20 |     React = require('react');\n21 |     ReactDOMClient = require('react-dom/client');\n22 |     ({act, assertConsoleErrorDev} = require('internal-test-utils'));\n23 |   });\n24 | \n25 |   it('should support identity for simple', () => {\n</source>\n\n[2] diff:packages/react/src/__tests__/ReactChildren-test.js:head:332-347:00bd82161162\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 332-347\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 00bd82161162a0af437500b882cd6d40983165dca52df3c165972853dcdd0943\n<source>\n332 |       callback.mockClear();\n333 |     }\n334 | \n335 |     const instance = <div>{threeDivIterable}</div>;\n336 |     assertConsoleErrorDev(\n337 |       // With the flag on this doesn't warn eagerly but only when rendered\n338 |       gate(flag => flag.enableOwnerStacks)\n339 |         ? []\n340 |         : [\n341 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n342 |               'Check the top-level render call using <div>. See https://react.dev/link/warning-keys for more information.\\n' +\n343 |               '    in div (at **)',\n344 |           ],\n345 |     );\n346 | \n347 |     React.Children.forEach(instance.props.children, callback, context);\n</source>\n\n[3] diff:packages/react/src/__tests__/ReactChildren-test.js:head:362-377:6d37a42c30cb\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 362-377\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 6d37a42c30cb5ae4c67242259ef3712d57e2c9a8fba7f945b6daace737023259\n<source>\n362 | \n363 |     const container = document.createElement('div');\n364 |     const root = ReactDOMClient.createRoot(container);\n365 |     await act(() => {\n366 |       root.render(instance);\n367 |     });\n368 |     assertConsoleErrorDev([\n369 |       'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n370 |         'Check the top-level render call using <div>. It was passed a child from div.' +\n371 |         ' See https://react.dev/link/warning-keys for more information.\\n' +\n372 |         '    in div (at **)' +\n373 |         (gate(flag => flag.enableOwnerStacks) ? '' : '\\n    in div (at **)'),\n374 |     ]);\n375 |   });\n376 | \n377 |   it('should be called for each child in an iterable with keys', () => {\n</source>\n\n[4] diff:packages/react/src/__tests__/ReactChildren-test.js:head:887-915:7b1baeb1c7e7\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 887-915\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 7b1baeb1c7e7e328b9338b2e802f204871f711b2179e64c7ee18c02c7bffe20a\n<source>\n887 | \n888 |     const container = document.createElement('div');\n889 |     const root = ReactDOMClient.createRoot(container);\n890 |     await act(() => {\n891 |       root.render(\n892 |         <ComponentRenderingMappedChildren>\n893 |           {[<div />]}\n894 |         </ComponentRenderingMappedChildren>,\n895 |       );\n896 |     });\n897 |     assertConsoleErrorDev(\n898 |       gate(flags => flags.enableOwnerStacks)\n899 |         ? [\n900 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n901 |               'Check the render method of `ComponentRenderingMappedChildren`.' +\n902 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n903 |               '    in div (at **)\\n' +\n904 |               '    in **/ReactChildren-test.js:**:** (at **)',\n905 |           ]\n906 |         : [\n907 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n908 |               'Check the top-level render call using <ComponentRenderingMappedChildren>.' +\n909 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n910 |               '    in div (at **)',\n911 |           ],\n912 |     );\n913 |   });\n914 | \n915 |   it('does not warn for mapped static children without keys', async () => {\n</source>\n\n[5] diff:packages/react/src/__tests__/ReactChildren-test.js:head:925-938:7e2a5741e6a3\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 925-938\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 7e2a5741e6a3b3e4cf06fa8a7e0d095216b2b7c8d7c5fc94f5cd5b90a2d6c50e\n<source>\n925 | \n926 |     const container = document.createElement('div');\n927 |     const root = ReactDOMClient.createRoot(container);\n928 |     await act(() => {\n929 |       root.render(\n930 |         <ComponentRenderingMappedChildren>\n931 |           <div />\n932 |           <div />\n933 |         </ComponentRenderingMappedChildren>,\n934 |       );\n935 |     });\n936 |   });\n937 | \n938 |   it('warns for cloned list children without keys', async () => {\n</source>\n\n[6] diff:packages/react/src/__tests__/ReactChildren-test.js:head:946-973:0b967057d180\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 946-973\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 0b967057d180f0252576183700ac6b90c865dbe77b7e7b60bec872891994a89c\n<source>\n946 | \n947 |     const container = document.createElement('div');\n948 |     const root = ReactDOMClient.createRoot(container);\n949 |     await act(() => {\n950 |       root.render(\n951 |         <ComponentRenderingClonedChildren>\n952 |           {[<div />]}\n953 |         </ComponentRenderingClonedChildren>,\n954 |       );\n955 |     });\n956 |     assertConsoleErrorDev(\n957 |       gate(flags => flags.enableOwnerStacks)\n958 |         ? [\n959 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n960 |               'Check the render method of `ComponentRenderingClonedChildren`.' +\n961 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n962 |               '    in div (at **)',\n963 |           ]\n964 |         : [\n965 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n966 |               'Check the top-level render call using <ComponentRenderingClonedChildren>.' +\n967 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n968 |               '    in div (at **)',\n969 |           ],\n970 |     );\n971 |   });\n972 | \n973 |   it('does not warn for cloned static children without keys', async () => {\n</source>\n\n[7] diff:packages/react/src/__tests__/ReactChildren-test.js:head:981-994:1cdd2b08186f\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 981-994\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 1cdd2b08186fc47ac01f8ba7c4673e0a9ecb0ea08874c40e27709090e7280edb\n<source>\n981 | \n982 |     const container = document.createElement('div');\n983 |     const root = ReactDOMClient.createRoot(container);\n984 |     await act(() => {\n985 |       root.render(\n986 |         <ComponentRenderingClonedChildren>\n987 |           <div />\n988 |           <div />\n989 |         </ComponentRenderingClonedChildren>,\n990 |       );\n991 |     });\n992 |   });\n993 | \n994 |   it('warns for flattened list children without keys', async () => {\n</source>\n\n[8] diff:packages/react/src/__tests__/ReactChildren-test.js:head:998-1025:36cfb462769a\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 998-1025\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 36cfb462769ac8a6c6215859670d7c0eba04cbcca3c8bc873dbd7b8cc087dac6\n<source>\n998 | \n999 |     const container = document.createElement('div');\n1000 |     const root = ReactDOMClient.createRoot(container);\n1001 |     await act(() => {\n1002 |       root.render(\n1003 |         <ComponentRenderingFlattenedChildren>\n1004 |           {[<div />]}\n1005 |         </ComponentRenderingFlattenedChildren>,\n1006 |       );\n1007 |     });\n1008 |     assertConsoleErrorDev(\n1009 |       gate(flags => flags.enableOwnerStacks)\n1010 |         ? [\n1011 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n1012 |               'Check the render method of `ComponentRenderingFlattenedChildren`.' +\n1013 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n1014 |               '    in div (at **)',\n1015 |           ]\n1016 |         : [\n1017 |             'Each child in a list should have a unique \"key\" prop.\\n\\n' +\n1018 |               'Check the top-level render call using <ComponentRenderingFlattenedChildren>.' +\n1019 |               ' See https://react.dev/link/warning-keys for more information.\\n' +\n1020 |               '    in div (at **)',\n1021 |           ],\n1022 |     );\n1023 |   });\n1024 | \n1025 |   it('does not warn for flattened static children without keys', async () => {\n</source>\n\n[9] diff:packages/react/src/__tests__/ReactChildren-test.js:head:1029-1042:7a5abc545c62\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 1029-1042\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 7a5abc545c626a5100048e7102957e2f0204c2fd82485be275ec8c5be0cf5c25\n<source>\n1029 | \n1030 |     const container = document.createElement('div');\n1031 |     const root = ReactDOMClient.createRoot(container);\n1032 |     await act(() => {\n1033 |       root.render(\n1034 |         <ComponentRenderingFlattenedChildren>\n1035 |           <div />\n1036 |           <div />\n1037 |         </ComponentRenderingFlattenedChildren>,\n1038 |       );\n1039 |     });\n1040 |   });\n1041 | \n1042 |   it('should escape keys', () => {\n</source>\n\n[10] diff:packages/react/src/__tests__/ReactChildren-test.js:head:1195-1210:fafd426de519\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 1195-1210\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: fafd426de5198c18c55c209082383b44d0b99f04ba95621b11063f787c91d956\n<source>\n1195 | \n1196 |       const container = document.createElement('div');\n1197 |       const root = ReactDOMClient.createRoot(container);\n1198 |       await act(() => {\n1199 |         root.render(<ComponentReturningArray />);\n1200 |       });\n1201 |       assertConsoleErrorDev([\n1202 |         'Each child in a list should have a unique \"key\" prop.' +\n1203 |           '\\n\\nCheck the top-level render call using <ComponentReturningArray>. It was passed a child from ComponentReturningArray. ' +\n1204 |           'See https://react.dev/link/warning-keys for more information.' +\n1205 |           '\\n    in div (at **)' +\n1206 |           '\\n    in ComponentReturningArray (at **)',\n1207 |       ]);\n1208 |     });\n1209 | \n1210 |     it('does not warn when there are keys on elements in a fragment', async () => {\n</source>\n\n[11] diff:packages/react/src/__tests__/ReactChildren-test.js:head:1224-1238:9ed70fc9a009\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: head @ 59812014eb10e8c0aec7e1890e38dbc22951caab\nLines: 1224-1238\nKind: diff\nReason: diff-hunk — Original source lines represented by a head diff hunk\nSHA256: 9ed70fc9a0090efa1c7fb6f87a0c1a1354f77bdd8f477b3b650983c04e591981\n<source>\n1224 |     it('warns for keys for arrays at the top level', async () => {\n1225 |       const container = document.createElement('div');\n1226 |       const root = ReactDOMClient.createRoot(container);\n1227 |       await act(() => {\n1228 |         root.render([<div />, <div />]);\n1229 |       });\n1230 |       assertConsoleErrorDev([\n1231 |         'Each child in a list should have a unique \"key\" prop.' +\n1232 |           '\\n\\nCheck the top-level render call using <Root>. ' +\n1233 |           'See https://react.dev/link/warning-keys for more information.' +\n1234 |           '\\n    in div (at **)',\n1235 |       ]);\n1236 |     });\n1237 |   });\n1238 | });\n</source>\n\n[12] diff:packages/react/src/__tests__/ReactChildren-test.js:base:13-24:1f648c141ded\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 13-24\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 1f648c141ded6ec22409a7a32b1cf01ab7e4027c4726d81eaf047006e1401023\n<source>\n13 |   let React;\n14 |   let ReactDOMClient;\n15 |   let act;\n16 | \n17 |   beforeEach(() => {\n18 |     jest.resetModules();\n19 |     React = require('react');\n20 |     ReactDOMClient = require('react-dom/client');\n21 |     act = require('internal-test-utils').act;\n22 |   });\n23 | \n24 |   it('should support identity for simple', () => {\n</source>\n\n[13] diff:packages/react/src/__tests__/ReactChildren-test.js:base:331-344:d3bc8d79a93a\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 331-344\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: d3bc8d79a93aefc97fcb967ba7ff3814e958038311d21cad4b665189983a6335\n<source>\n331 |       callback.mockClear();\n332 |     }\n333 | \n334 |     let instance;\n335 |     expect(() => {\n336 |       instance = <div>{threeDivIterable}</div>;\n337 |     }).toErrorDev(\n338 |       // With the flag on this doesn't warn eagerly but only when rendered\n339 |       gate(flag => flag.enableOwnerStacks)\n340 |         ? []\n341 |         : ['Each child in a list should have a unique \"key\" prop.'],\n342 |     );\n343 | \n344 |     React.Children.forEach(instance.props.children, callback, context);\n</source>\n\n[14] diff:packages/react/src/__tests__/ReactChildren-test.js:base:359-369:fd83ba9d0c30\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 359-369\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: fd83ba9d0c30975f68298d7a9fbf5702ca4a52c90f56e06fef6b970105e057a9\n<source>\n359 | \n360 |     const container = document.createElement('div');\n361 |     const root = ReactDOMClient.createRoot(container);\n362 |     await expect(async () => {\n363 |       await act(() => {\n364 |         root.render(instance);\n365 |       });\n366 |     }).toErrorDev('Each child in a list should have a unique \"key\" prop.');\n367 |   });\n368 | \n369 |   it('should be called for each child in an iterable with keys', () => {\n</source>\n\n[15] diff:packages/react/src/__tests__/ReactChildren-test.js:base:879-893:2569b1fe27a5\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 879-893\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 2569b1fe27a5233b7635a717864187ba9a20d5d9dd3c7ccfd2642219ecb5963c\n<source>\n879 | \n880 |     const container = document.createElement('div');\n881 |     const root = ReactDOMClient.createRoot(container);\n882 |     await expect(async () => {\n883 |       await act(() => {\n884 |         root.render(\n885 |           <ComponentRenderingMappedChildren>\n886 |             {[<div />]}\n887 |           </ComponentRenderingMappedChildren>,\n888 |         );\n889 |       });\n890 |     }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n891 |   });\n892 | \n893 |   it('does not warn for mapped static children without keys', async () => {\n</source>\n\n[16] diff:packages/react/src/__tests__/ReactChildren-test.js:base:903-918:142efdb9d626\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 903-918\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 142efdb9d626bc5faf7464264a2a6192d4b1417c78d892ea3525187e8dc035fc\n<source>\n903 | \n904 |     const container = document.createElement('div');\n905 |     const root = ReactDOMClient.createRoot(container);\n906 |     await expect(async () => {\n907 |       await act(() => {\n908 |         root.render(\n909 |           <ComponentRenderingMappedChildren>\n910 |             <div />\n911 |             <div />\n912 |           </ComponentRenderingMappedChildren>,\n913 |         );\n914 |       });\n915 |     }).toErrorDev([]);\n916 |   });\n917 | \n918 |   it('warns for cloned list children without keys', async () => {\n</source>\n\n[17] diff:packages/react/src/__tests__/ReactChildren-test.js:base:926-940:5cf508efca05\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 926-940\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 5cf508efca05b737ed91d546cf7cbfe4ac371dadd2661b443075e6d877dc049b\n<source>\n926 | \n927 |     const container = document.createElement('div');\n928 |     const root = ReactDOMClient.createRoot(container);\n929 |     await expect(async () => {\n930 |       await act(() => {\n931 |         root.render(\n932 |           <ComponentRenderingClonedChildren>\n933 |             {[<div />]}\n934 |           </ComponentRenderingClonedChildren>,\n935 |         );\n936 |       });\n937 |     }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n938 |   });\n939 | \n940 |   it('does not warn for cloned static children without keys', async () => {\n</source>\n\n[18] diff:packages/react/src/__tests__/ReactChildren-test.js:base:948-963:6dfadbe988bb\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 948-963\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 6dfadbe988bb099a4bec0509275f0f8c1ba719ea6af95060a0d6ffbb26fd61d3\n<source>\n948 | \n949 |     const container = document.createElement('div');\n950 |     const root = ReactDOMClient.createRoot(container);\n951 |     await expect(async () => {\n952 |       await act(() => {\n953 |         root.render(\n954 |           <ComponentRenderingClonedChildren>\n955 |             <div />\n956 |             <div />\n957 |           </ComponentRenderingClonedChildren>,\n958 |         );\n959 |       });\n960 |     }).toErrorDev([]);\n961 |   });\n962 | \n963 |   it('warns for flattened list children without keys', async () => {\n</source>\n\n[19] diff:packages/react/src/__tests__/ReactChildren-test.js:base:967-981:8afddbccef97\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 967-981\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 8afddbccef97fa6e492ffa62ae825c591c7bad5878727a108efe1d83aecba19b\n<source>\n967 | \n968 |     const container = document.createElement('div');\n969 |     const root = ReactDOMClient.createRoot(container);\n970 |     await expect(async () => {\n971 |       await act(() => {\n972 |         root.render(\n973 |           <ComponentRenderingFlattenedChildren>\n974 |             {[<div />]}\n975 |           </ComponentRenderingFlattenedChildren>,\n976 |         );\n977 |       });\n978 |     }).toErrorDev(['Each child in a list should have a unique \"key\" prop.']);\n979 |   });\n980 | \n981 |   it('does not warn for flattened static children without keys', async () => {\n</source>\n\n[20] diff:packages/react/src/__tests__/ReactChildren-test.js:base:985-1000:2bbf5611fafb\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 985-1000\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: 2bbf5611fafb6f8c17fb102f58f1a2625a0efb886dc39ab4c59d5a63625c4dfc\n<source>\n985 | \n986 |     const container = document.createElement('div');\n987 |     const root = ReactDOMClient.createRoot(container);\n988 |     await expect(async () => {\n989 |       await act(() => {\n990 |         root.render(\n991 |           <ComponentRenderingFlattenedChildren>\n992 |             <div />\n993 |             <div />\n994 |           </ComponentRenderingFlattenedChildren>,\n995 |         );\n996 |       });\n997 |     }).toErrorDev([]);\n998 |   });\n999 | \n1000 |   it('should escape keys', () => {\n</source>\n\n[21] diff:packages/react/src/__tests__/ReactChildren-test.js:base:1153-1170:a39ea4e0bb0a\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 1153-1170\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: a39ea4e0bb0a1f5ef0010ea28dc726fffae45d048f266d4a60b553efc6404be2\n<source>\n1153 | \n1154 |       const container = document.createElement('div');\n1155 |       const root = ReactDOMClient.createRoot(container);\n1156 |       await expect(async () => {\n1157 |         await act(() => {\n1158 |           root.render(<ComponentReturningArray />);\n1159 |         });\n1160 |       }).toErrorDev(\n1161 |         '' +\n1162 |           'Each child in a list should have a unique \"key\" prop.' +\n1163 |           '\\n\\nCheck the top-level render call using <ComponentReturningArray>. It was passed a child from ComponentReturningArray. ' +\n1164 |           'See https://react.dev/link/warning-keys for more information.' +\n1165 |           '\\n    in div (at **)' +\n1166 |           '\\n    in ComponentReturningArray (at **)',\n1167 |       );\n1168 |     });\n1169 | \n1170 |     it('does not warn when there are keys on elements in a fragment', async () => {\n</source>\n\n[22] diff:packages/react/src/__tests__/ReactChildren-test.js:base:1184-1200:d78ace81c10a\nFile: packages/react/src/__tests__/ReactChildren-test.js\nSource: base @ 8f92ea467e2672a436e3e032299d5230d03187ed\nLines: 1184-1200\nKind: diff\nReason: diff-hunk — Original source lines represented by a base diff hunk\nSHA256: d78ace81c10a390e39c7301fedc426d08f610387543ac9c2b46f90da888ae37f\n<source>\n1184 |     it('warns for keys for arrays at the top level', async () => {\n1185 |       const container = document.createElement('div');\n1186 |       const root = ReactDOMClient.createRoot(container);\n1187 |       await expect(async () => {\n1188 |         await act(() => {\n1189 |           root.render([<div />, <div />]);\n1190 |         });\n1191 |       }).toErrorDev(\n1192 |         '' +\n1193 |           'Each child in a list should have a unique \"key\" prop.' +\n1194 |           '\\n\\nCheck the top-level render call using <Root>. ' +\n1195 |           'See https://react.dev/link/warning-keys for more information.' +\n1196 |           '\\n    in div (at **)',\n1197 |       );\n1198 |     });\n1199 |   });\n1200 | });\n</source>"
+    }
+  ]
+}

@@ -18,22 +18,21 @@
     "clean": "tsc --build --clean",
     "test": "vitest run",
     "test:watch": "vitest",
-    "demo:cordis": "npx tsx demo/cordis-architecture.ts",
-    "demo:pool": "npx tsx demo/pool-concurrency.ts",
     "demo:llm": "npx tsx demo/llm-review.ts",
     "start:cordis": "pnpm build && node --expose-internals cordis-start.mjs",
-    "review:local": "node --expose-internals --import tsx scripts/review-local.ts",
-    "review:baseline": "node --expose-internals --import tsx scripts/review-baseline.ts",
-    "benchmark:aacr": "node --expose-internals --import tsx scripts/benchmark-aacr.ts",
-    "dashboard": "node --import tsx scripts/experiment-dashboard.ts"
+    "benchmark:martian": "node --expose-internals --import tsx scripts/benchmark-martian.ts",
+    "rsi:evolve": "node --expose-internals --import tsx scripts/rsi-evolve.ts"
   },
   "dependencies": {
     "@cordisjs/loader": "^0.13.1",
     "cordis": "^3.18.0",
     "dotenv": "^16.6.1",
-    "pg": "^8.11.3"
+    "pg": "^8.11.3",
+    "typescript": "^5.3.3"
   },
   "devDependencies": {
-    "@types/pg": "^8.10.9"
+    "@types/pg": "^8.10.9",
+    "@vitest/coverage-v8": "5.0.5",
+    "vitest": "5.0.5"
   }
 }

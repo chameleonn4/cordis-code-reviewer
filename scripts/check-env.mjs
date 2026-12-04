@@ -63,13 +63,13 @@ check('core编译', () => {
   return { success: false, message: '⚠️  core包未编译 (运行: cd packages/core && pnpm build)' };
 });
 
-// 检查PostgreSQL (可选)
-check('PostgreSQL (可选)', () => {
+// The psql CLI is optional; the application uses the pg driver and loads DatabaseService by default.
+check('PostgreSQL CLI (可选管理工具)', () => {
   const version = run('psql --version');
   if (version) {
     return { success: true, message: `✅ ${version}` };
   }
-  return { success: true, message: '⚠️  PostgreSQL 未安装 (可选，数据持久化需要)' };
+  return { success: true, message: '⚠️  psql 命令行工具未安装 (可选；数据库服务已由默认配置加载)' };
 });
 
 // 执行所有检查

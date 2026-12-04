@@ -87,6 +87,7 @@ export interface LLMRequest {
   temperature?: number;
   maxTokens?: number;
   stream?: boolean;
+  reasoningEffort?: 'low' | 'medium' | 'high';
   responseFormat?: { type: 'json_object' };
 }
 
@@ -109,4 +110,6 @@ export interface LLMResponse {
   rateLimitWaitMs?: number;
   transientRetries?: number;
   transientWaitMs?: number;
+  /** Exact [startMs, endMs] wall-clock intervals spent waiting on external 429 cooldown or transient network backoff. */
+  externalWaitIntervals?: Array<[number, number]>;
 }

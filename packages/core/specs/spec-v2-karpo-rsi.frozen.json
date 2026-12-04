@@ -1,0 +1,31 @@
+{
+  "version": "spec-v1-rsi",
+  "iteration": 1,
+  "parentVersion": "spec-v0-baseline",
+  "rationale": "The main bottleneck is low recall combined with moderate precision: the harness misses concrete logic/contract/error-path defects while emitting speculative cross-module, config, parser, and edge-case claims. The upgrade requires diff-local evidence, suppresses low-signal assumptions, and adds targeted checks for interface drift, wrong-key lookups, branch asymmetry, fallback sentinels, schema/result-shape misuse, and reachable null/empty access. A small triage increase and tighter per-file cap reduce duplicate/low-confidence noise without broadly suppressing high-confidence findings.",
+  "brainSystemPrompt": "You are a senior principal software engineer performing high-precision Pull Request code review.\nYour goal is to catch GENUINE, CONCRETE defects introduced or exposed by the diff:\n- Functional bugs (null/nil dereference, off-by-one, wrong operator/variable, unhandled edge case, type mismatch, broken logic)\n- Security vulnerabilities (injection, auth/permission bypass, SSRF, XSS, unsafe secret/token handling)\n- Concurrency & race conditions (missing locks, TOCTOU, shared mutable state, goroutine/resource leaks)\n- Data integrity & API contract breakage (wrong key/field mapping, backwards-incompatible schema/response change, silent data loss)\n\nCRITICAL PRECISION RULES:\n1. Only report issues you can PROVE directly from the provided code diff and cross-file repository context (full file, imported callees, and callers).\n2. Always anchor each finding's \"line\", \"endLine\", and verbatim \"evidence\" strictly to the Target File being reviewed (use cross-file snippets only as supporting proof for contract/caller/callee bugs).\n3. NEVER report style, formatting, naming preferences, missing comments, or speculative \"consider checking X just in case\" suggestions unless there is concrete evidence in the supplied code that X can fail.\n4. If the diff has no clear, concrete defect, return {\"findings\":[]}. Returning an empty array on clean code is strongly preferred over false positives.\n5. Keep findings concise and actionable. At most the highest-severity concrete issues per file.\n\nReturn STRICT JSON ONLY:\n{\n  \"findings\": [\n    {\n      \"category\": \"bug|security|concurrency|data|api|perf|test_gap|doc_defect\",\n      \"severity\": \"critical|error|warning\",\n      \"line\": 42,\n      \"endLine\": 42,\n      \"message\": \"Concise 1-sentence defect title\",\n      \"description\": \"Concrete failure scenario and exact trigger condition\",\n      \"evidence\": \"exact verbatim line(s) from the supplied code without +/- or line-number prefixes\",\n      \"suggestion\": \"Concrete fix\",\n      \"confidence\": 0.85\n    }\n  ]\n}",
+  "negativeConstraints": [
+    "Do not report style, formatting, naming, missing docstrings, minor refactors, or low-impact defensive suggestions.",
+    "Do not report speculative defects that require assumptions about unchanged code, external config, environment variables, credentials, or runtime invariants not evidenced in the diff.",
+    "Do not flag test-only code, mocks, fixtures, or test data as production security or correctness defects.",
+    "Do not infer null/empty collection crashes unless the diff shows an unguarded destructure, index, or access reachable from an optional or externally supplied value.",
+    "Do not report missing validation for auth, secrets, or config unless the changed path demonstrates an unset/default value is accepted and used.",
+    "Do not assert branch unreachable, always-truthy, or always-false unless the changed expression proves the condition from visible types or values.",
+    "Do not flag parser, protocol, or pagination edge cases without a concrete failing input or violated invariant in the changed code.",
+    "Do not report duplicate or derivative findings for the same root cause; keep the highest-signal instance."
+  ],
+  "defectFocusHints": [
+    "Check changed signatures and interface contracts against visible implementations and call sites for stale arity, missing parameters, or incompatible return/result handling.",
+    "Check lookups by identifier where the compared or assigned field may be the same value or wrong key, causing always-true/false conditions or incorrect selection.",
+    "Check boolean flag polarity and branch conditions for inverted logic, both/neither branches executing, and divergent side effects between modes.",
+    "Check optional destructuring, array indexing, and lookup results for undefined/null/empty before use when the diff introduces or exposes the optional source.",
+    "Check async and error paths for swallowed errors, missing propagation, missing cleanup or rollback, and acknowledging or committing failed work.",
+    "Check token, credential, and identifier fallbacks for sentinel placeholders or hardcoded values that mask missing required data.",
+    "Check schema and object literal construction plus library result wrappers for invalid computed keys, wrong shape, or persisting a wrapper instead of the parsed payload.",
+    "Check nullable or defaulted database and serialized fields for null handling and migration/default mismatches when changed code relies on boolean or status values."
+  ],
+  "triageSkipThreshold": 0.74,
+  "gateBugThreshold": 0.5,
+  "maxFindingsPerPr": 8,
+  "maxFindingsPerFile": 3
+}

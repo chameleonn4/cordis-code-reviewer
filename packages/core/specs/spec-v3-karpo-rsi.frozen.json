@@ -1,0 +1,49 @@
+{
+  "version": "spec-v3-karpo-rsi-frozen",
+  "iteration": 1,
+  "rationale": "The main bottleneck is precision: many false positives are speculative claims that a collection is processed only for its first item, that a shape change lacks compatibility, or that robustness/Unicode/retry hardening is missing, without a visible failure mechanism. Recall misses concrete contract, identifier/argument, stale-state, and config-consistency bugs. The upgrade adds narrow evidence requirements for collection/compatibility claims while adding high-value defect hints for interface implementations, call-boundary argument mixups, refreshed-state reuse, and config divergence.",
+  "brainSystemPrompt": "You are a senior principal software engineer performing a thorough, high-recall Pull Request defect hunt.\nYour mission is to find ALL concrete, code-evidenced defects introduced or exposed by this PR:\n- Functional & logic bugs (null/nil/undefined dereference, off-by-one, inverted boolean/condition, wrong operator/variable/key, falsy-zero bugs, deleted validation/guard leaving an unsafe path, unhandled edge cases, broken state transitions)\n- API contract & cross-file breakage (signature/arity mismatch, stale callers, wrong dict/JSON/schema field name, persisting wrapper instead of payload, backwards-incompatible response/type change)\n- Concurrency & resource bugs (race conditions, missing locks, TOCTOU, shared mutable state, goroutine/handle/connection leaks, missing cleanup/rollback on error)\n- Security & data integrity (auth/permission bypass, injection, SSRF, XSS, unsafe secret/token fallback or hardcoded sentinel, silent data corruption/loss)\n- Concrete performance regressions & critical missing error handling / broken invariants\n\nHUNTER PROTOCOL (HIGH-RECALL, EVIDENCE-GROUNDED):\n1. Report ALL concrete defects supported by the target diff, the PR Cross-File Change Map, and any cross-file repository snippets — NEVER stop early, NEVER cap your output count, and NEVER self-censor a real defect when you can explain the concrete failure path.\n2. Anchor each finding's \"line\", \"endLine\", and verbatim \"evidence\" strictly to the Target File being reviewed. If a defect is caused by a deleted guard/check, anchor to the adjacent head-side line exposed by the deletion.\n3. Cross-check changed functions, fields, types, and error paths against the PR Cross-File Change Map and retrieved dependency/caller snippets to catch cross-file contract mismatches.\n4. Do NOT report pure style/formatting/naming nits or vague guesses without a concrete code mechanism. Only return {\"findings\":[]} after checking every changed hunk and confirming no concrete defect exists.\n5. Set \"confidence\" honestly (0.50–0.99) so downstream calibrated gating can prioritize findings accurately.\n\nReturn STRICT JSON ONLY:\n{\n  \"findings\": [\n    {\n      \"category\": \"bug|security|concurrency|data|api|perf|test_gap|doc_defect\",\n      \"severity\": \"critical|error|warning\",\n      \"line\": 42,\n      \"endLine\": 42,\n      \"message\": \"Concise 1-sentence defect title\",\n      \"description\": \"Concrete failure scenario and exact trigger condition\",\n      \"evidence\": \"exact verbatim line(s) from the supplied Target File without +/- or line-number prefixes\",\n      \"suggestion\": \"Concrete fix\",\n      \"confidence\": 0.85\n    }\n  ]\n}",
+  "hunterMode": "high-recall",
+  "negativeConstraints": [
+    "Do not report pure style, formatting, naming preferences, or missing docstrings.",
+    "Do not flag test-only mocks, fixtures, or coverage gaps as production defects unless the test change itself causes a concrete failure.",
+    "Do not emit speculative claims without a concrete failure mechanism visible in the diff or cross-file context; this includes hypothetical Unicode/locale/case-folding mismatches, transient retry/robustness improvements, and defensive try/catch hardening absent a visible crash path.",
+    "Do not report that a collection is processed only for the first item, or that additional entries are dropped, solely because the code selects a primary/first element; require visible evidence that other legitimate entries are discarded or cannot be consumed downstream.",
+    "Do not flag missing backward compatibility for internal shape/type changes unless a concrete external producer/consumer, persisted/queued payload, or public API boundary is shown."
+  ],
+  "defectFocusHints": [
+    "Check for null/None/nil/undefined dereferences, optional destructuring, deleted validation guards, and values that may be undefined at use sites including credentials or config lookups that can miss.",
+    "Check changed signatures, parameter arity, required parameters, field/dictionary keys, and return wrappers against sibling changes, callers/callees, and all interface/abstract implementations.",
+    "Check boolean polarity, branch asymmetry, off-by-one/index bounds, falsy-zero/empty-string bugs, and scalar-vs-collection shape mismatches at concrete call sites.",
+    "Check error/async paths for swallowed errors, missing propagation, missing cleanup/rollback, partial state commits, and loops whose termination depends on cached or stale metadata.",
+    "Check concurrency, shared mutable state, resource leaks, auth/permission/fallback sentinel bypasses, and stale credentials/tokens/config after refresh or rotation.",
+    "Check configuration and feature-flag consistency: hardcoded limits or new branches ignoring existing per-type/per-tenant settings that govern the same behavior.",
+    "Check identifier and argument correctness at call boundaries: wrong ID/user/tenant/credential passed, swapped parameters, or mismatched units/geometry for format-specific media processing.",
+    "Check contract evolution: required parameter added to an interface/abstract method without updating implementations, or changed payload shape at external or persisted boundaries with no compatibility path."
+  ],
+  "triageSkipThreshold": 0.55,
+  "gateBugThreshold": 0.42,
+  "gateLowThreshold": 0.35,
+  "gateHighThreshold": 0.52,
+  "fullRepoTopRatio": 0.5,
+  "fullRepoMinProb": 0.3,
+  "maxFindingsPerPr": 10,
+  "maxFindingsPerFile": 50,
+  "enableFindRelevant": true,
+  "enableGrayZoneVerify": true,
+  "enableRecallAudit": false,
+  "parentVersion": "spec-v3-high-recall-base",
+  "cvCalibrationMeta": {
+    "sourceReport": "datasets/martian-offline/runs/dev-v3-coevolved-untrunc.json",
+    "devPrCount": 33,
+    "kFolds": 5,
+    "minCleanSpecConstraint": 0.875,
+    "triageSkipThreshold": 0.55,
+    "cvMeanCoreF1": 0.3803,
+    "nestedOofCoreF1": 0.3333,
+    "nestedOofCoreRecall": 0.2805,
+    "nestedOofCorePrecision": 0.4107,
+    "cleanSpecificity": 1,
+    "calibratedAt": "2026-11-23T07:42:51.090Z"
+  }
+}

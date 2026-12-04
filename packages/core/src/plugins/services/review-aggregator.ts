@@ -10,6 +10,17 @@ export interface ReviewAggregatorConfig {
   minConfidenceEnv?: string;
 }
 
+export type AggregationDecision = { inputIndex: number } & (
+  | { status: 'filtered'; reason: 'low-confidence' }
+  | { status: 'merged'; mergedInto: string }
+  | { status: 'finalized'; findingId: string }
+);
+
+export interface AggregationResult {
+  findings: ReviewFinding[];
+  decisions: AggregationDecision[];
+}
+
 declare module 'cordis' {
   interface Context { reviewAggregator: ReviewAggregator; }
 }
@@ -65,31 +76,47 @@ export class ReviewAggregator extends Service<ReviewAggregatorConfig> {
   }
 
   aggregate(findings: ReviewFinding[]): ReviewFinding[] {
+    return this.aggregateDetailed(findings).findings;
+  }
+
+  aggregateDetailed(findings: ReviewFinding[]): AggregationResult {
+    const decisions: AggregationDecision[] = [];
     const minConfidence = this.config.minConfidence ?? 0.5;
     const normalized = findings
-      .filter((finding) => {
+      .flatMap((finding, inputIndex) => {
         const confidence = finding.metadata?.confidence;
-        return typeof confidence !== 'number' ||
-          (Number.isFinite(confidence) && confidence >= minConfidence);
-      })
-      .map((finding) => this.normalize(finding));
-    const ordered = normalized.sort((left, right) =>
-      left.file.localeCompare(right.file) ||
-      (left.startLine ?? Number.MAX_SAFE_INTEGER) - (right.startLine ?? Number.MAX_SAFE_INTEGER) ||
-      normalizeFindingCategory(left).localeCompare(normalizeFindingCategory(right)) ||
-      severityRank[left.severity] - severityRank[right.severity] ||
-      left.message.localeCompare(right.message) ||
-      (left.agentId ?? '').localeCompare(right.agentId) ||
-      normalizedText(left.code).localeCompare(normalizedText(right.code)),
-    );
-    if (this.config.deduplicate === false) return ordered;
-
+        if (typeof confidence === 'number' && (!Number.isFinite(confidence) || confidence < minConfidence)) {
+          decisions.push({ inputIndex, status: 'filtered', reason: 'low-confidence' });
+          return [];
+        }
+        return [{ finding: this.normalize(finding), inputIndex }];
+      });
+    const ordered = normalized.sort((left, right) => this.compare(left.finding, right.finding));
     const selected = new Map<string, ReviewFinding>();
-    for (const finding of ordered) {
-      const key = this.dedupeKey(finding);
-      if (!selected.has(key)) selected.set(key, finding);
+    for (const { finding, inputIndex } of ordered) {
+      const key = this.config.deduplicate === false ? String(inputIndex) : this.dedupeKey(finding);
+      const existing = selected.get(key);
+      if (existing) {
+        decisions.push({ inputIndex, status: 'merged', mergedInto: existing.id });
+      } else {
+        selected.set(key, finding);
+        decisions.push({ inputIndex, status: 'finalized', findingId: finding.id });
+      }
     }
-    return [...selected.values()];
+    return { findings: [...selected.values()], decisions };
+  }
+
+  private compare(left: ReviewFinding, right: ReviewFinding): number {
+    const comparisons = [
+      left.file.localeCompare(right.file),
+      (left.startLine ?? Number.MAX_SAFE_INTEGER) - (right.startLine ?? Number.MAX_SAFE_INTEGER),
+      normalizeFindingCategory(left).localeCompare(normalizeFindingCategory(right)),
+      severityRank[left.severity] - severityRank[right.severity],
+      left.message.localeCompare(right.message),
+      (left.agentId ?? '').localeCompare(right.agentId),
+      normalizedText(left.code).localeCompare(normalizedText(right.code))
+    ];
+    return comparisons.find((comparison) => comparison !== 0) ?? 0;
   }
 
   private normalize(finding: ReviewFinding): ReviewFinding {

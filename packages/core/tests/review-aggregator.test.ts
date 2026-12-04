@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Context } from 'cordis';
 import { FindingCategory, type ReviewFinding } from '../src/types/index.js';
-import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
+import { normalizeFindingCategory, ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
 
 const finding = (agentId: string, overrides: Partial<ReviewFinding> = {}): ReviewFinding => ({
   id: `original-${agentId}`,
@@ -21,6 +21,37 @@ describe('ReviewAggregator', () => {
     await ctx?.stop();
     ctx = undefined;
     vi.unstubAllEnvs();
+  });
+
+  it('normalizes all legacy categories and preserves an explicit category', () => {
+    expect(normalizeFindingCategory(finding('securityAgent'))).toBe(FindingCategory.SECURITY_VULNERABILITY);
+    expect(normalizeFindingCategory(finding('performanceAgent', { type: 'performance' }))).toBe(FindingCategory.PERFORMANCE);
+    expect(normalizeFindingCategory(finding('defectAgent', { type: 'bug' }))).toBe(FindingCategory.CODE_DEFECT);
+    expect(normalizeFindingCategory(finding('other', { type: 'style' }))).toBe(FindingCategory.MAINTAINABILITY_READABILITY);
+    expect(normalizeFindingCategory(finding('securityAgent', { category: FindingCategory.PERFORMANCE }))).toBe(FindingCategory.PERFORMANCE);
+  });
+
+  it('sorts by file, source line, category and severity with stable tie breakers', async () => {
+    ctx = new Context();
+    ctx.plugin(ReviewAggregator, { deduplicate: false });
+    await ctx.start();
+    const values = [
+      finding('b', { file: 'z.ts' }),
+      finding('b', { line: 13 }),
+      finding('b', { severity: 'info' }),
+      finding('b', { severity: 'critical' }),
+      finding('b', { message: 'B message' }),
+      finding('a'),
+      finding('b', { code: 'Z code' }),
+      finding('b', { code: 'A code' }),
+      finding('other', { category: FindingCategory.PERFORMANCE }),
+      finding('none', { line: undefined }),
+    ];
+    const first = ctx.reviewAggregator.aggregate(values);
+    expect(first).toEqual(ctx.reviewAggregator.aggregate([...values].reverse()));
+    expect(first.find((item) => item.category === FindingCategory.SECURITY_VULNERABILITY)?.severity).toBe('critical');
+    expect(first.at(-1)?.file).toBe('z.ts');
+    expect(ctx.reviewAggregator.aggregate([finding('none', { line: undefined })])[0].startLine).toBeUndefined();
   });
 
   it('normalizes category and line range, deduplicates, and produces stable output', async () => {
