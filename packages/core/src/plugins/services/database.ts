@@ -1,18 +1,51 @@
 import { Context, Service } from 'cordis';
 import pg from 'pg';
+import type { QueryResultRow } from 'pg';
 import type { ReviewResult, ReviewFinding } from '../../types/index.js';
 
 const { Pool } = pg;
+
+interface ReviewResultRow extends QueryResultRow {
+  id: string;
+  target: string;
+  total_findings: number;
+  critical_count: number;
+  error_count: number;
+  warning_count: number;
+  info_count: number;
+  start_time: Date;
+  end_time: Date;
+  duration: number;
+}
+
+interface ReviewFindingRow extends QueryResultRow {
+  id: string;
+  type: ReviewFinding['type'];
+  severity: ReviewFinding['severity'];
+  message: string;
+  description: string | null;
+  file: string;
+  line: number | null;
+  column_number: number | null;
+  code: string | null;
+  suggestion: string | null;
+  agent_id: string;
+  created_at: Date;
+}
+
+interface ReviewIdRow extends QueryResultRow {
+  id: string;
+}
 
 /**
  * 数据库服务配置
  */
 export interface DatabaseConfig {
-  host: string;
-  port: number;
-  database: string;
-  user: string;
-  password: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  user?: string;
+  password?: string;
   max?: number; // 连接池最大连接数
 }
 
@@ -39,7 +72,7 @@ export class DatabaseService extends Service<DatabaseConfig> {
 
   private pool: pg.Pool;
 
-  constructor(ctx: Context, config: DatabaseConfig) {
+  constructor(ctx: Context, config: DatabaseConfig = {}) {
     super(ctx, config);
 
     this.pool = new Pool({
@@ -219,7 +252,7 @@ export class DatabaseService extends Service<DatabaseConfig> {
     const client = await this.pool.connect();
     try {
       // 获取主结果
-      const resultQuery = await client.query(
+      const resultQuery = await client.query<ReviewResultRow>(
         'SELECT * FROM review_results WHERE id = $1',
         [reviewId]
       );
@@ -228,21 +261,10 @@ export class DatabaseService extends Service<DatabaseConfig> {
         return null;
       }
 
-      const row = resultQuery.rows[0] as {
-        id: string;
-        target: string;
-        total_findings: number;
-        critical_count: number;
-        error_count: number;
-        warning_count: number;
-        info_count: number;
-        start_time: Date;
-        end_time: Date;
-        duration: number;
-      };
+      const row = resultQuery.rows[0];
 
       // 获取所有发现
-      const findingsQuery = await client.query(
+      const findingsQuery = await client.query<ReviewFindingRow>(
         'SELECT * FROM review_findings WHERE review_id = $1 ORDER BY severity DESC, line ASC',
         [reviewId]
       );
@@ -252,12 +274,12 @@ export class DatabaseService extends Service<DatabaseConfig> {
         type: f.type,
         severity: f.severity,
         message: f.message,
-        description: f.description,
+        description: f.description ?? undefined,
         file: f.file,
-        line: f.line,
-        column: f.column_number,
-        code: f.code,
-        suggestion: f.suggestion,
+        line: f.line ?? undefined,
+        column: f.column_number ?? undefined,
+        code: f.code ?? undefined,
+        suggestion: f.suggestion ?? undefined,
         agentId: f.agent_id,
         createdAt: f.created_at,
       }));
@@ -288,7 +310,7 @@ export class DatabaseService extends Service<DatabaseConfig> {
   async getRecentReviews(limit = 10): Promise<ReviewResult[]> {
     const client = await this.pool.connect();
     try {
-      const query = await client.query(
+      const query = await client.query<ReviewIdRow>(
         'SELECT * FROM review_results ORDER BY created_at DESC LIMIT $1',
         [limit]
       );
@@ -307,3 +329,5 @@ export class DatabaseService extends Service<DatabaseConfig> {
     }
   }
 }
+
+export default DatabaseService;

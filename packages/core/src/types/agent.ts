@@ -1,15 +1,8 @@
 import type { ReviewFinding } from './index.js';
-
-export type ContextLevel = 'diff' | 'file' | 'repo';
-
-export interface RepositoryContext {
-  repositoryPath: string;
-  baseCommit: string;
-  headCommit?: string;
-  changedFiles: string[];
-  contextLevel: ContextLevel;
-  relatedFiles?: Array<{ path: string; content: string }>;
-}
+import type { ResolvedHarness } from './harness.js';
+import type { WorkflowResult } from './workflow.js';
+import type { ContextPolicyRef, ContextSnippet, ContextTrace, ReviewRepository } from './context.js';
+import type { Playbook } from '../memory/types.js';
 
 /**
  * Agent配置
@@ -35,34 +28,27 @@ export interface AgentConfig {
 export interface AgentContext {
   /** 文件路径 */
   filePath: string;
-  /** 文件内容 */
-  content: string;
   /** 文件扩展名 */
   extension: string;
   /** 相对路径 */
   relativePath: string;
-  /** 行数 */
-  lines: number;
-  /** 文件大小 */
-  size: number;
-  /** Git diff（可选）*/
-  diff?: string;
+  policy: ContextPolicyRef;
+  /** The sole ordered source-code input to every consumer. */
+  snippets: ContextSnippet[];
+  diagnostics: string[];
   /** 变更类型（来自 Git diff） */
   changeType?: 'added' | 'modified' | 'deleted';
-  /** 变更前内容（删除文件或需要对比上下文时使用） */
-  oldContent?: string;
   /** 新增/修改行号（以新文件行号计） */
   changedLines?: number[];
   /** 新增行数 */
   additions?: number;
   /** 删除行数 */
   deletions?: number;
-  /** 当前输入采用的上下文层级。 */
-  contextLevel?: ContextLevel;
-  /** 所有 Agent 共享的 PR 元数据和变更文件清单。 */
-  repositoryContext?: RepositoryContext;
+  repository?: ReviewRepository;
   /** 由调用方、Loader 或扩展插件提供的附加上下文。 */
   metadata?: AgentContextMetadata;
+  /** Immutable memory snapshot bound once for a PR review. */
+  memorySnapshot?: Playbook;
 }
 
 /** Extensible metadata attached by callers and plugins. */
@@ -76,6 +62,8 @@ export interface AgentResult {
   agentId: string;
   /** 发现的问题列表 */
   findings: ReviewFinding[];
+  /** Parsed candidates before evidence gates; retained for workflow diagnostics. */
+  candidates?: ReviewFinding[];
   /** 处理耗时(ms) */
   duration: number;
   /** 是否成功 */
@@ -88,6 +76,7 @@ export interface AgentResult {
 
 export interface LLMCallMetrics {
   model: string;
+  context?: ContextTrace;
   finishReason?: string;
   contentLength?: number;
   reasoningContentLength?: number;
@@ -101,12 +90,14 @@ export interface LLMCallMetrics {
   rateLimitWaitMs?: number;
   transientRetries?: number;
   transientWaitMs?: number;
+  externalWaitIntervals?: Array<[number, number]>;
   promptVersion?: string;
   methodCatalogVersion?: string;
 }
 
 export interface AgentAnalysisOutput {
   findings: ReviewFinding[];
+  candidates?: ReviewFinding[];
   llmMetrics?: LLMCallMetrics[];
 }
 
@@ -154,6 +145,7 @@ export interface PullRequestReviewResult {
   success: boolean;
   errors: Array<{ path: string; error: string }>;
   experiment: PullRequestExperimentMetrics;
+  harness?: ResolvedHarness;
 }
 
 export interface PullRequestExperimentMetrics {
@@ -175,9 +167,11 @@ export interface PullRequestExperimentMetrics {
 
 export interface PullRequestFileReview {
   path: string;
+  context?: ContextTrace;
   changeType: 'added' | 'modified' | 'deleted';
   additions: number;
   deletions: number;
   results: AgentResult[];
+  workflow?: WorkflowResult;
   error?: string;
 }

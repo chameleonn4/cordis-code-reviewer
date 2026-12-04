@@ -8,7 +8,7 @@ import { createRuntimeLoaderConfig } from '../scripts/official-loader.js';
 describe('official Cordis Loader entry point', () => {
   it('loads all configured services before rejecting an invalid Git revision without calling the model', () => {
     const tempDir = mkdtempSync(join(process.cwd(), '.cordis-loader-smoke-'));
-    const configPath = resolve(process.cwd(), 'cordis.aixj.yml');
+    const configPath = resolve(process.cwd(), 'cordis.yml');
     const config = readFileSync(configPath, 'utf8');
     try {
       const result = spawnSync(
@@ -28,7 +28,7 @@ describe('official Cordis Loader entry point', () => {
         {
           cwd: process.cwd(),
           encoding: 'utf8',
-          env: { ...process.env, AIXJ_API_KEY: 'loader-smoke-test-key' },
+          env: { ...process.env, BCILITE_API_KEY: 'loader-smoke-test-key' },
           timeout: 30_000,
         }
       );
@@ -36,7 +36,8 @@ describe('official Cordis Loader entry point', () => {
 
       expect(result.status).not.toBe(0);
       expect(output).toContain('Agent管理器已初始化');
-      expect(output).toContain("bad revision 'definitely-not-a-real-commit'");
+      expect(output).toContain('深度缺陷审查大脑');
+      expect(output).toContain('Git 提交引用无效: definitely-not-a-real-commit');
       expect(output).not.toContain("Cannot read properties of undefined (reading 'entries')");
       expect(output).not.toContain('TypeError:');
       expect(output).not.toContain('fetch failed');
@@ -46,22 +47,26 @@ describe('official Cordis Loader entry point', () => {
     }
   });
 
-  it('starts the review services with the methodology plugin disabled', () => {
+  it('does not expose model review services when the required methodology plugin is disabled', () => {
     const tempDir = mkdtempSync(join(process.cwd(), '.cordis-no-method-smoke-'));
     const modulePath = (path: string) => `../dist/${path}`;
     const entries = [
       ['agentRegistry', 'plugins/services/agent-registry.js'],
+      ['database', 'plugins/services/database.js'],
       ['git', 'plugins/services/git.js'],
+      ['harnessRegistry', 'plugins/harness/harness-registry.js'],
+      ['harnessLifecycle', 'plugins/harness/harness-lifecycle.js'],
+      ['contextPolicies', 'plugins/harness/context-policies.js'],
+      ['harnessRuntime', 'plugins/harness/harness-runtime.js'],
       ['contextProvider', 'plugins/services/context-provider.js'],
       ['reviewAggregator', 'plugins/services/review-aggregator.js'],
+      ['evidenceVerifier', 'plugins/services/evidence-verifier.js'],
+      ['reviewWorkflow', 'plugins/services/review-workflow.js'],
       ['methodMemory', 'plugins/services/method-memory.js'],
       ['llm', 'plugins/services/llm.js'],
-      ['defectAgent', 'plugins/agents/defect-agent.js'],
-      ['securityAgent', 'plugins/agents/security-agent.js'],
-      ['maintainabilityAgent', 'plugins/agents/maintainability-agent.js'],
-      ['performanceAgent', 'plugins/agents/performance-agent.js'],
+      ['reviewBrainAgent', 'plugins/agents/review-brain-agent.js'],
       ['reviewBaseline', 'plugins/services/review-baseline.js'],
-      ['aacrEvaluation', 'plugins/services/aacr-evaluation.js'],
+      ['martianEvaluation', 'plugins/services/martian-evaluation.js'],
       ['agentManager', 'plugins/services/agent-manager.js'],
     ];
     const config = entries
@@ -70,7 +75,9 @@ describe('official Cordis Loader entry point', () => {
           ? '\n  config:\n    provider: bciflash\n'
           : '';
         const managerConfig = id === 'agentManager' ? '\n  config:\n    defaultConcurrency: 2\n' : '';
-        return `- id: ${id}\n  name: ${modulePath(file)}${llmConfig}${managerConfig}\n`;
+        const harnessConfig = id === 'harnessRuntime'
+          ? '\n  config:\n    spec:\n      schemaVersion: 1\n      id: loader-test\n      context:\n        id: file\n        version: 1.0.0\n        config: {}\n' : '';
+        return `- id: ${id}\n  name: ${modulePath(file)}${llmConfig}${managerConfig}${harnessConfig}\n`;
       })
       .join('\n');
     const configPath = join(tempDir, 'cordis.yml');
@@ -91,6 +98,7 @@ describe('official Cordis Loader entry point', () => {
       const state = {
         methodMemoryLoaded: entries.some((entry) => Boolean(entry.context.get('methodMemory'))),
         reviewBaselineLoaded: entries.some((entry) => Boolean(entry.context.get('reviewBaseline'))),
+        specializedAgentsLoaded: entries.filter(entry => entry.id.endsWith('Agent')).some(entry => Boolean(entry.context.get('reviewBrainAgent'))),
         agentManagerLoaded: entries.some((entry) => Boolean(entry.context.get('agentManager'))),
         methodMemoryDisabled: entries.find((entry) => entry.id === 'methodMemory')?.disabled,
       };
@@ -112,7 +120,10 @@ describe('official Cordis Loader entry point', () => {
       const output = `${result.stdout}\n${result.stderr}`;
 
       expect(result.status).toBe(0);
-      expect(output).toContain('PROFILE_RESULT:{"methodMemoryLoaded":false,"reviewBaselineLoaded":true,"agentManagerLoaded":true,"methodMemoryDisabled":true}');
+      expect(output).toContain('"methodMemoryLoaded":false');
+      expect(output).toContain('"reviewBaselineLoaded":false');
+      expect(output).toContain('"agentManagerLoaded":true');
+      expect(output).toContain('"methodMemoryDisabled":true');
       expect(output).not.toContain('TypeError:');
       expect(output).not.toContain('fetch failed');
     } finally {

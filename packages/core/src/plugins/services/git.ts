@@ -1,7 +1,7 @@
 import { Context, Service } from 'cordis';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { extname, dirname, join, resolve, posix } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { extname, join, resolve, relative, isAbsolute } from 'node:path';
 
 export interface GitFileChange {
   path: string;
@@ -28,11 +28,6 @@ export interface GitServiceConfig {
   maxFileSize?: number;
   extensions?: string[];
   offline?: boolean;
-}
-
-export interface RelatedRepositoryFile {
-  path: string;
-  content: string;
 }
 
 declare module 'cordis' {
@@ -79,22 +74,18 @@ export class GitService extends Service<GitServiceConfig> {
   }
 
   /** 获取 base 与 head；repositoryPath 允许同一 Service 顺序审查多个仓库。 */
+  // Git subprocesses are synchronous; keep this async API so failures reject the returned promise.
+  // eslint-disable-next-line @typescript-eslint/require-await
   async getDiff(base: string, head?: string, repositoryPath = this.repoPath): Promise<GitDiffInfo> {
     const repoPath = resolve(repositoryPath);
     this.assertRevision(base, 'base');
     if (head) this.assertRevision(head, 'head');
     if (!this.isGitRepo(repoPath)) throw new Error(`不是 Git 仓库: ${repoPath}`);
 
-    const rangeArgs = head ? [base, head] : [base];
-    const numstat = this.runGitAt(repoPath, ['diff', '--no-renames', '--numstat', '-z', ...rangeArgs, '--']);
-    const entries = this.parseNumstat(numstat);
-    const files: GitFileChange[] = [];
-    for (const entry of entries) {
-      if (entry.additions === null || entry.deletions === null) continue;
-      if (!this.isSupportedFile(entry.path)) continue;
-      const change = this.readChange(repoPath, entry.path, entry.additions, entry.deletions, base, head);
-      if (change) files.push(change);
-    }
+    base = this.resolveCommit(repoPath, base);
+    if (head) head = this.resolveCommit(repoPath, head);
+
+    const files = this.readDiffFiles(repoPath, base, head);
 
     const result: GitDiffInfo = {
       repositoryPath: repoPath,
@@ -114,47 +105,16 @@ export class GitService extends Service<GitServiceConfig> {
     return result;
   }
 
-  /** Resolve bounded, directly imported source files at the requested commit. */
-  getRelatedFiles(
-    repositoryPath: string,
-    commit: string,
-    changedPath: string,
-    content: string,
-    options: { maxFiles?: number; maxTotalBytes?: number } = {},
-  ): RelatedRepositoryFile[] {
-    const repoPath = resolve(repositoryPath);
-    const isBare = this.runGitAt(repoPath, ['rev-parse', '--is-bare-repository']).trim() === 'true';
-    const root = isBare ? repoPath : this.runGitAt(repoPath, ['rev-parse', '--show-toplevel']).trim();
-    const normalizedPath = posix.normalize(changedPath.replace(/\\/g, '/'));
-    if (normalizedPath.startsWith('../') || normalizedPath === '..' || normalizedPath.startsWith('/')) {
-      throw new Error(`仓库内文件路径无效: ${changedPath}`);
+  private readDiffFiles(repoPath: string, base: string, head?: string): GitFileChange[] {
+    const rangeArgs = head ? [base, head] : [base];
+    const entries = this.parseNumstat(this.runGitAt(repoPath, ['diff', '--no-renames', '--numstat', '-z', ...rangeArgs, '--']));
+    const files: GitFileChange[] = [];
+    for (const entry of entries) {
+      if (entry.additions === null || entry.deletions === null || !this.isSupportedFile(entry.path)) continue;
+      const change = this.readChange(repoPath, entry.path, entry.additions, entry.deletions, base, head);
+      if (change) files.push(change);
     }
-    this.runGitAt(root, ['cat-file', '-e', `${commit}^{commit}`]);
-    const paths = this.resolveImportPaths(normalizedPath, content).filter((path) => {
-      try {
-        this.runGitAt(root, ['cat-file', '-e', `${commit}:${path}`]);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    const maxFiles = options.maxFiles ?? 8;
-    const maxTotalBytes = options.maxTotalBytes ?? 64 * 1024;
-    const related: RelatedRepositoryFile[] = [];
-    let totalBytes = 0;
-    for (const path of [...new Set(paths)].sort()) {
-      if (related.length >= maxFiles) break;
-      try {
-        const value = this.runGitAt(root, ['show', `${commit}:${path}`]);
-        const size = Buffer.byteLength(value, 'utf8');
-        if (size > maxTotalBytes || totalBytes + size > maxTotalBytes) continue;
-        related.push({ path, content: value });
-        totalBytes += size;
-      } catch {
-        // Ignore binary, missing, or unreadable referenced files.
-      }
-    }
-    return related;
+    return files;
   }
 
   private parseNumstat(output: string): Array<{ additions: number | null; deletions: number | null; path: string }> {
@@ -220,6 +180,62 @@ export class GitService extends Service<GitServiceConfig> {
     return [...changed];
   }
 
+  /** Read exactly the requested snapshot, never fall back from head to base. */
+  readRepositoryFile(repositoryPath: string, path: string, commit?: string): string | undefined {
+    const normalized = this.normalizeRepositoryPath(path);
+    if (commit) { this.assertRevision(commit, 'commit'); return this.getFileContent(repositoryPath, normalized, commit); }
+    const fullPath = resolve(repositoryPath, normalized);
+    if (!existsSync(fullPath)) return undefined;
+    const within = relative(realpathSync(repositoryPath), realpathSync(fullPath));
+    if (within.startsWith('..') || isAbsolute(within)) throw new Error(`文件位于仓库之外: ${path}`);
+    return readFileSync(fullPath, 'utf8');
+  }
+
+  /** Batch object reads avoid one Git process per file during reverse-import discovery. */
+  readRepositoryFiles(repositoryPath: string, paths: string[], commit?: string): Map<string, string | undefined> {
+    const normalized = paths.map((path) => this.normalizeRepositoryPath(path));
+    if (!commit) return new Map(normalized.map((path) => [path, this.readRepositoryFile(repositoryPath, path)]));
+    this.assertRevision(commit, 'commit');
+    const result = new Map<string, string | undefined>();
+    for (let offset = 0; offset < normalized.length; offset += 64) {
+      const group = normalized.slice(offset, offset + 64);
+      const output = execFileSync('git', ['cat-file', '--batch'], {
+        cwd: repositoryPath, input: group.map((path) => commit + ':' + path).join('\n') + '\n',
+        maxBuffer: 512 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+        env: this.offline ? { ...process.env, GIT_NO_LAZY_FETCH: '1' } : process.env,
+      });
+      this.decodeObjectBatch(group, output, result);
+    }
+    return result;
+  }
+
+  private decodeObjectBatch(paths: string[], output: Buffer, result: Map<string, string | undefined>): void {
+    let offset = 0;
+    for (const path of paths) {
+      const end = output.indexOf(10, offset);
+      const header = output.subarray(offset, end).toString('utf8');
+      offset = end + 1;
+      if (header.endsWith(' missing')) { result.set(path, undefined); continue; }
+      const size = Number(header.split(' ').at(-1));
+      result.set(path, output.subarray(offset, offset + size).toString('utf8'));
+      offset += size + 1;
+    }
+  }
+
+  private normalizeRepositoryPath(path: string): string {
+    const normalized = path.replace(/\\/g, '/');
+    if (isAbsolute(path) || normalized.split('/').some((part) => part === '..') || /[:\0\r\n]/.test(normalized)) {
+      throw new Error(`仓库内文件路径无效: ${path}`);
+    }
+    return normalized;
+  }
+
+  listRepositoryFiles(repositoryPath: string, commit?: string): string[] {
+    if (commit) this.assertRevision(commit, 'commit');
+    const args = commit ? ['ls-tree', '-r', '-z', '--name-only', commit] : ['ls-files', '-c', '-o', '--exclude-standard', '-z'];
+    return [...new Set(this.runGitAt(repositoryPath, args).split('\0').filter(Boolean))];
+  }
+
   getCurrentBranch(): string {
     try { return this.runGit(['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { return 'unknown'; }
   }
@@ -236,6 +252,11 @@ export class GitService extends Service<GitServiceConfig> {
 
   private assertRevision(revision: string, label: string): void {
     if (!revision || revision.startsWith('-') || /[\0\r\n]/.test(revision)) throw new Error(`${label} 提交引用无效`);
+  }
+
+  private resolveCommit(repositoryPath: string, revision: string): string {
+    try { return this.runGitAt(repositoryPath, ['rev-parse', '--verify', `${revision}^{commit}`]).trim(); }
+    catch { throw new Error(`Git 提交引用无效: ${revision}`); }
   }
 
   private runGit(args: string[]): string {
@@ -258,38 +279,6 @@ export class GitService extends Service<GitServiceConfig> {
     });
   }
 
-  private resolveImportPaths(changedPath: string, content: string): string[] {
-    const references = new Set<string>();
-    const extension = extname(changedPath).toLowerCase();
-    const patterns = [
-      /(?:from\s*|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g,
-      /#include\s*["<]([^">]+)[">]/g,
-    ];
-    for (const pattern of patterns) {
-      for (const match of content.matchAll(pattern)) references.add(match[1]);
-    }
-    if (extension === '.java') {
-      for (const match of content.matchAll(/^\s*import\s+(?:static\s+)?([\w.]+);/gm)) {
-        references.add(`${match[1].replace(/\./g, '/')}.java`);
-      }
-    }
-    const results: string[] = [];
-    const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.java', '.go', '.rs', '.h', '.hpp', '.c', '.cpp', '.cs', '.php'];
-    for (const reference of references) {
-      if (reference.startsWith('.') || reference.startsWith('/')) {
-        const base = posix.normalize(posix.join(dirname(changedPath), reference));
-        if (base.startsWith('../') || base === '..' || base.startsWith('/')) continue;
-        results.push(base);
-        if (!extname(base)) {
-          results.push(...extensions.map((extensionName) => `${base}${extensionName}`));
-          results.push(...extensions.map((extensionName) => posix.join(base, `index${extensionName}`)));
-        }
-      } else if (reference.includes('/') && !reference.startsWith('http')) {
-        results.push(posix.normalize(reference));
-      }
-    }
-    return results;
-  }
 }
 
 export default GitService;

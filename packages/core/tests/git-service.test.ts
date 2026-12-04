@@ -41,6 +41,9 @@ describe('GitService - 本地 base/head diff', () => {
     await ctx.start();
 
     const diff = await ctx.git.getDiff(base, head);
+    const symbolic = await ctx.git.getDiff('HEAD~1', 'HEAD');
+    expect(symbolic.baseCommit).toBe(base);
+    expect(symbolic.headCommit).toBe(head);
     expect(diff.repositoryPath).toBe(repo);
     expect(diff.files).toHaveLength(1);
     expect(diff.totalAdditions).toBe(2);

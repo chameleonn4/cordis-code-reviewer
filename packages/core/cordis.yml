@@ -2,38 +2,73 @@
   name: ./dist/plugins/services/agent-registry.js
 - id: git
   name: ./dist/plugins/services/git.js
+- id: harnessRegistry
+  name: ./dist/plugins/harness/harness-registry.js
+- id: harnessLifecycle
+  name: ./dist/plugins/harness/harness-lifecycle.js
+- id: contextPolicies
+  name: ./dist/plugins/harness/context-policies.js
+- id: harnessRuntime
+  name: ./dist/plugins/harness/harness-runtime.js
+  config:
+    spec:
+      schemaVersion: 1
+      id: dual-system-default
+      context:
+        id: file
+        version: 1.0.0
+        config:
+          previousVersion: false
 - id: contextProvider
   name: ./dist/plugins/services/context-provider.js
-  config:
-    contextLevel: file
-    includeDiff: true
-    includeOldContent: true
 - id: reviewAggregator
   name: ./dist/plugins/services/review-aggregator.js
   config:
-    minConfidence: 0.5
-    minConfidenceEnv: AACR_MIN_CONFIDENCE
+    minConfidence: 0.0
+- id: evidenceVerifier
+  name: ./dist/plugins/services/evidence-verifier.js
+- id: reviewWorkflow
+  name: ./dist/plugins/services/review-workflow.js
 - id: methodMemory
   name: ./dist/plugins/services/method-memory.js
   config:
     maxMethodsPerAgent: 5
+    storageDirectory: .data/memory
+- id: memoryLearning
+  name: ./dist/plugins/services/memory-learning.js
+  config:
+    mode: propose
 - id: llm
   name: ./dist/plugins/services/llm.js
   config:
-    provider: bciflash
-- id: defectAgent
-  name: ./dist/plugins/agents/defect-agent.js
-- id: securityAgent
-  name: ./dist/plugins/agents/security-agent.js
-- id: maintainabilityAgent
-  name: ./dist/plugins/agents/maintainability-agent.js
-- id: performanceAgent
-  name: ./dist/plugins/agents/performance-agent.js
+    # 大脑模型 (System 2): bcilite (MiniMax 3.1 Flash), 凭据 BCILITE_API_KEY
+    provider: bcilite
+- id: judgeLlm
+  name: ./dist/plugins/services/judge-llm.js
+  config:
+    # 异构独立裁判 & RSI Meta-Proposer: bcilabpro (DeepSeek 4.1 Flash), 凭据 BCILAB_PRO_KEY
+    provider: bcilabpro
+- id: sys1Decision
+  name: ./dist/plugins/services/sys1-decision.js
+  config:
+    endpoint: http://127.0.0.1:8765
+    enabled: true
+    debias: true
+    useLora: false
+    enableTtt: false
+- id: reviewBrainAgent
+  name: ./dist/plugins/agents/review-brain-agent.js
+- id: repoContextRetriever
+  name: ./dist/plugins/services/repo-context-retriever.js
+- id: dualSystemOrchestrator
+  name: ./dist/plugins/services/dual-system-orchestrator.js
+- id: martianEvaluation
+  name: ./dist/plugins/services/martian-evaluation.js
+- id: rsiEvolver
+  name: ./dist/plugins/services/rsi-evolver.js
 - id: reviewBaseline
   name: ./dist/plugins/services/review-baseline.js
-- id: aacrEvaluation
-  name: ./dist/plugins/services/aacr-evaluation.js
 - id: agentManager
   name: ./dist/plugins/services/agent-manager.js
   config:
-    defaultConcurrency: 2
+    defaultConcurrency: 8

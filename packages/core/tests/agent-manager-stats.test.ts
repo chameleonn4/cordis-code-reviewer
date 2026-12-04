@@ -1,21 +1,18 @@
+import { createSourceDocument } from '../src/context/document.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { Context } from 'cordis';
 import { AgentRegistry } from '../src/plugins/services/agent-registry.js';
 import { AgentManager } from '../src/plugins/services/agent-manager.js';
 import { GitService } from '../src/plugins/services/git.js';
-import { ContextProvider } from '../src/plugins/services/context-provider.js';
+import { installHarness } from './helpers/harness.js';
 import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
+import { installWorkflow } from './helpers/workflow.js';
 import { FixtureAgent } from './helpers/fixture-agent.js';
 import type { AgentContext } from '../src/types/agent.js';
 
 function makeContext(index: number): AgentContext {
   return {
-    filePath: `file-${index}.js`,
-    relativePath: `file-${index}.js`,
-    content: 'const x = 1;\n',
-    extension: '.js',
-    lines: 1,
-    size: 12,
+    ...createSourceDocument(`file-${index}.js`, 'const x = 1;\n'),
   };
 }
 
@@ -31,8 +28,9 @@ describe('AgentManager 任务统计口径', () => {
     ctx = new Context();
     ctx.plugin(AgentRegistry);
     ctx.plugin(GitService, { repoPath: process.cwd() });
-    ctx.plugin(ContextProvider);
+    installHarness(ctx);
     ctx.plugin(ReviewAggregator);
+    installWorkflow(ctx);
     ctx.plugin(FixtureAgent);
     ctx.plugin(AgentManager, { defaultConcurrency: 1 });
     await ctx.start();

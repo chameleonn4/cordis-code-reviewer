@@ -31,7 +31,7 @@ export class PerformanceAgent extends BaseAgent {
   protected async analyze(context: AgentContext): Promise<ReviewFinding[]> {
     const findings: ReviewFinding[] = [];
 
-    if (context.content.includes('for') || context.content.includes('while')) {
+    if (context.snippets.some((snippet) => /for|while/.test(snippet.content))) {
       findings.push({
         id: `perf-${context.relativePath}-1`,
         type: 'performance',

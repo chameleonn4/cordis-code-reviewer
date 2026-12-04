@@ -33,8 +33,8 @@
 - [x] 新增 Cordis `AacrEvaluationService`：文件级 LLM judge 一对多语义匹配、类别与位置诊断；位置/类别诊断按类别和语言汇总
 - [x] 增加按 AACR reference context（Diff/File/Repo/Unknown）分层的位置和分类召回诊断
 - [x] Split v2 按 PR 分别保存参考文件；开发集运行器不读取原始正/负样本 JSON，也不打开验证/测试参考文件
-- [x] 六个实验臂统一使用 JSON mode、一次格式错误重试和 ReviewAggregator 置信度阈值；逐次记录调用 Token/耗时/成本，失败 PR 不进入质量分母
-- [x] 方法插件消融：单模型、四次通用调用、四类专用 Agent 各有带/不带方法版本；无方法版本在独立 Loader Context 中禁用 `methodMemory`
+- [x] 三个方法论实验臂统一使用 JSON mode、一次格式错误重试和 ReviewAggregator 置信度阈值；逐次记录调用 Token/耗时/成本，失败 PR 不进入质量分母
+- [x] 方法论运行环境统一要求 `methodMemory`；旧无方法实验臂及其第二套运行环境已删除
 - [x] AgentManager 将 Agent 失败详情写入 PR 结果；评估报告区分失败数与有效评估数，失败批次非零退出
 - [x] 使用合成数据增加 split 回归测试；`pnpm test:split` 验证 PR 互斥和参考文件隔离
 - [x] 开发集 Symfony PR 60956 三组 smoke：run `dev-symfony-60956-json-retry-v3`；generic 组成功，另外两组仍有解析失败，所有 finding 为 0
@@ -48,7 +48,7 @@
 - [x] 使用 split-scoped Git bare cache 保存完整 base/head 对象闭包；评测离线读取缓存，报告逐 PR 原子 checkpoint，支持 `--offset` 分段
 - [x] LLM 客户端遇到 429 时固定等待 5 分钟、最多额外重试 5 次；若 `Retry-After` 更长则遵守服务端要求；共享服务冷却、可取消等待，并记录重试统计
 - [x] 增加可切换的 AIXJ `gpt-5.6-luna` provider 插件；默认使用 `AIXJ_API_KEY`，429 和网络错误按 provider 配置快速失败
-- [ ] 按实验矩阵补齐无方法基线、方法插件消融、聚合器消融、成对统计与最终冻结流程；详见[实验设计与后续开发路线图](实验设计与后续开发路线图.md)
+- [ ] 按三臂方法论矩阵补齐聚合器消融、成对统计与最终冻结流程；详见[实验设计与后续开发路线图](实验设计与后续开发路线图.md)
 - [ ] 仅用开发集调整；用验证集冻结；冻结后运行一次最终测试集
 - [ ] 输出含代码版本、数据哈希、split、配置、方法库版本、命令和结果的复现报告
 - [ ] 用开发集修复并复测模型 JSON 空正文/非 JSON 正文，再开始较大规模运行
@@ -464,7 +464,7 @@ this.ctx.effect(() => {
 - **包管理**：pnpm workspace
 - **测试**：Vitest
 - **配置**：Cordis 官方 Loader（YAML）+ `.env`（`dotenv`）
-- **数据库（可选）**：PostgreSQL（`pg`）
+- **数据库（必需）**：PostgreSQL（`pg`），默认 Cordis 配置加载 `DatabaseService`
 
 ---
 

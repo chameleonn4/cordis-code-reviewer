@@ -4,13 +4,15 @@ import { AgentRegistry } from '../src/plugins/services/agent-registry.js';
 import { AgentManager } from '../src/plugins/services/agent-manager.js';
 import { FixtureAgent } from './helpers/fixture-agent.js';
 import { GitService } from '../src/plugins/services/git.js';
-import { ContextProvider } from '../src/plugins/services/context-provider.js';
+import { installHarness } from './helpers/harness.js';
 import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
+import { installWorkflow } from './helpers/workflow.js';
 
 function installReviewServices(ctx: Context): void {
   ctx.plugin(GitService, { repoPath: process.cwd() });
-  ctx.plugin(ContextProvider);
+  installHarness(ctx);
   ctx.plugin(ReviewAggregator);
+  installWorkflow(ctx);
 }
 
 /** 等待 inject / 事件回调执行完 */
@@ -45,7 +47,9 @@ describe('Cordis 插件生命周期 - Agent 注册 / 注销 / 后加载', () => 
     expect(ctx.agentManager.getAllAgents()).toHaveLength(1);
     expect(ctx.agentManager.getAgent('fixtureAgent')).toBeDefined();
     // 并发数只来自 AgentManager 配置
-    expect(ctx.agentManager.getStatus().pools.fixtureAgent.concurrency.max).toBe(2);
+    expect(ctx.agentManager.getStatus().pools).toMatchObject({
+      fixtureAgent: { concurrency: { max: 2 } },
+    });
   });
 
   it('后加载 Agent 时，已启动的 AgentManager 应能发现', async () => {

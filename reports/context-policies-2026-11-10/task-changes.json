@@ -1,0 +1,218 @@
+[
+  {
+    "path": "README.md",
+    "change": "modified"
+  },
+  {
+    "path": "docs/GETTING-STARTED.md",
+    "change": "modified"
+  },
+  {
+    "path": "docs/aacr-experiment-protocol.md",
+    "change": "modified"
+  },
+  {
+    "path": "docs/architecture/agent-pool-implementation.md",
+    "change": "modified"
+  },
+  {
+    "path": "docs/architecture/cordis-core-concepts.md",
+    "change": "modified"
+  },
+  {
+    "path": "docs/review-agent-architecture.md",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/cordis.yml",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/demo/cordis-architecture.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/demo/how-to-add-agent.md",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/demo/llm-review.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/demo/pool-concurrency.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/package.json",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/scripts/benchmark-aacr.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/scripts/smoke-harness.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/index.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/agents/category-agent.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/agents/llm-category-agent.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/dashboard/dashboard-html.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/dashboard/experiment-dashboard.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/harness/git-context.ts",
+    "change": "deleted"
+  },
+  {
+    "path": "packages/core/src/plugins/harness/harness-runtime.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/services/agent-manager.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/services/git.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/services/method-memory.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/plugins/services/review-baseline.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/types/agent.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/agent-manager-pr.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/agent-manager-stats.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/agent-pool.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/base-agent-status.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/cordis-loader.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/experiment-dashboard.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/git-service.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/harness-context.test.ts",
+    "change": "deleted"
+  },
+  {
+    "path": "packages/core/tests/harness-integration.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/harness-runtime.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/helpers/harness.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/method-memory.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/tests/review-baseline.test.ts",
+    "change": "modified"
+  },
+  {
+    "path": "pnpm-lock.yaml",
+    "change": "modified"
+  },
+  {
+    "path": "packages/core/src/context/document.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/context/policies.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/context/related.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/context/repository.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/context/selection.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/context/symbols.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/types/context.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/src/plugins/harness/context-policies.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/scripts/inspect-context.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/scripts/context-mutation-check.cjs",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/tests/context-calls.test.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/tests/context-policies.test.ts",
+    "change": "added"
+  },
+  {
+    "path": "packages/core/tests/context-unit.test.ts",
+    "change": "added"
+  },
+  {
+    "path": "docs/context-policies.md",
+    "change": "added"
+  }
+]

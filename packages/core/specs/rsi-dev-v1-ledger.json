@@ -1,0 +1,58 @@
+[
+  {
+    "iteration": 0,
+    "candidateSpecVersion": "spec-v0-baseline",
+    "parentSpecVersion": "none",
+    "promoted": true,
+    "promotionReason": "Initial baseline",
+    "devCoreF1": 0.2524271844660194,
+    "devStrictF1": 0.2736842105263158,
+    "devPrecision": 0.6190476190476191,
+    "devRecall": 0.15853658536585366,
+    "devCleanSpecificity": 1,
+    "rationale": "Initial clean high-precision dual-system baseline before RSI evolution.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v1\\spec-v0-baseline.json"
+  },
+  {
+    "iteration": 1,
+    "candidateSpecVersion": "spec-v1-rsi",
+    "parentSpecVersion": "spec-v0-baseline",
+    "promoted": true,
+    "promotionReason": "Promoted: Core F1 +5.39pp, Strict F1 +5.64pp, Clean Spec +0.0pp",
+    "devCoreF1": 0.3063063063063063,
+    "devStrictF1": 0.3300970873786408,
+    "devPrecision": 0.5862068965517241,
+    "devRecall": 0.2073170731707317,
+    "devCleanSpecificity": 1,
+    "rationale": "Primary bottleneck is low recall while clean specificity is already perfect. The current taxonomy misses structural defects such as contract drift, async iteration losses, nullable/default persistence bugs, and result-wrapper misuse, while high-confidence false positives are mostly speculative cross-module, external-service, env, or framework-lifecycle claims. This upgrade requires concrete changed-path evidence for high-severity findings, expands the general defect taxonomy, and modestly calibrates triage/gate capacity to recover missed bugs without degrading clean specificity.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v1\\spec-v1-rsi.json"
+  },
+  {
+    "iteration": 2,
+    "candidateSpecVersion": "spec-v2-rsi",
+    "parentSpecVersion": "spec-v1-rsi",
+    "promoted": false,
+    "promotionReason": "Rejected: insufficient Core F1 gain (-6.49pp)",
+    "devCoreF1": 0.24137931034482757,
+    "devStrictF1": 0.2592592592592593,
+    "devPrecision": 0.4117647058823529,
+    "devRecall": 0.17073170731707318,
+    "devCleanSpecificity": 1,
+    "rationale": "Main bottleneck is low recall with moderate precision while clean specificity is already perfect. High-confidence false positives cluster around speculative completeness/transactional partial-failure claims, env/config fail-open concerns, style/UX/framework-default behavior, and external-library signature claims without local contract evidence. Missed defects cluster around identity/conditional logic errors, interface signature drift, unawaited async cleanup, unguarded lookup results, nullable persisted defaults, wrapper/payload misuse, invalid schema/API construction, placeholder fallbacks, and wrong identifier/argument passing. Tightening constraints should suppress the dominant false-positive classes; a modestly lower triage skip threshold plus focused defect hints should recover recall without sacrificing clean specificity.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v1\\spec-v2-rsi.json"
+  },
+  {
+    "iteration": 3,
+    "candidateSpecVersion": "spec-v2-rsi",
+    "parentSpecVersion": "spec-v1-rsi",
+    "promoted": false,
+    "promotionReason": "Rejected: insufficient Core F1 gain (-6.33pp)",
+    "devCoreF1": 0.24299065420560748,
+    "devStrictF1": 0.26262626262626265,
+    "devPrecision": 0.52,
+    "devRecall": 0.15853658536585366,
+    "devCleanSpecificity": 1,
+    "rationale": "Main bottleneck is low recall with moderate precision while clean specificity is already perfect. High-confidence false positives cluster around speculative completeness/transactional partial-failure claims, env/config fail-open concerns, style/UX/framework-default behavior, and external-library signature claims without local contract evidence. Missed defects cluster around identity/conditional logic errors, interface signature drift, unawaited async cleanup, unguarded lookup results, nullable persisted defaults, wrapper/payload misuse, invalid schema/API construction, placeholder fallbacks, and wrong identifier/argument passing. Tightening constraints should suppress the dominant false-positive classes; a modestly lower triage skip threshold plus focused defect hints should recover recall without sacrificing clean specificity.",
+    "specPath": "D:\\小型CordisAgent实践\\cordis-code-reviewer\\datasets\\martian-offline\\runs\\rsi\\rsi-dev-v1\\spec-v2-rsi.json"
+  }
+]

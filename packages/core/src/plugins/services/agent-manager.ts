@@ -1,3 +1,4 @@
+import { traceContext } from '../../context/document.js';
 import { Context, Service } from 'cordis';
 import type { BaseAgent } from '../agents/base-agent.js';
 import type {
@@ -9,9 +10,14 @@ import type {
 } from '../../types/agent.js';
 import type { GitDiffInfo } from './git.js';
 import { AgentPool } from './agent-pool.js';
+import { reviewWithProgress, type FileReviewOptions } from './review-progress.js';
 import type {} from './agent-registry.js';
 import type {} from './context-provider.js';
 import type {} from './review-aggregator.js';
+import type {} from './review-workflow.js';
+import type {} from './method-memory.js';
+import type {} from './memory-learning.js';
+import type { ReviewEpisode, Playbook } from '../../memory/types.js';
 
 declare module 'cordis' {
   interface Context {
@@ -57,7 +63,14 @@ interface TaskInfo {
  */
 export class AgentManager extends Service<AgentManagerConfig> {
   static [Service.provide] = 'agentManager';
-  static inject = ['agentRegistry', 'contextProvider', 'reviewAggregator'];
+  static inject = {
+    agentRegistry: { required: true },
+    contextProvider: { required: true },
+    reviewAggregator: { required: true },
+    reviewWorkflow: { required: true },
+    methodMemory: { required: false },
+    memoryLearning: { required: false },
+  };
 
   /** Agent池列表，key 为 agent.id */
   private agentPools: Map<string, AgentPool> = new Map();
@@ -316,39 +329,51 @@ export class AgentManager extends Service<AgentManagerConfig> {
    * 审查一次本地 base/head diff。
    * GitService 负责读取仓库，Manager 只负责把文件变更转换成 AgentContext、调度并聚合结果。
    */
-  async reviewPullRequest(diff: GitDiffInfo): Promise<PullRequestReviewResult> {
+  async reviewPullRequest(diff: GitDiffInfo, options: FileReviewOptions = {}): Promise<PullRequestReviewResult> {
     const startedAt = new Date();
-    const files: PullRequestFileReview[] = [];
     const errors: Array<{ path: string; error: string }> = [];
+    const run = await this.ctx.contextProvider.bindReview();
+    const harness = run.snapshot;
+    const methodMemory = this.ctx.methodMemory;
+    const memorySnapshot: Playbook | undefined = methodMemory?.snapshot();
+    const episodeContexts = new Map<string, AgentContext>();
+    try {
 
-    for (const change of diff.files) {
-      const context = await this.ctx.contextProvider.createFileContext(change, diff);
-
+    const files = await reviewWithProgress(
+      diff.files, (change) => change.path, async (change): Promise<PullRequestFileReview> => {
       try {
+        const sourceContext = await this.ctx.contextProvider.createFileContext(change, diff, run);
+        const context = memorySnapshot ? { ...sourceContext, memorySnapshot } : sourceContext;
+        episodeContexts.set(change.path, context);
         const results = await this.reviewFile(context);
+        const workflow = this.ctx.reviewWorkflow.run(context, results.flatMap((result) => result.candidates ?? result.findings));
         for (const result of results) {
-          result.findings = this.ctx.reviewAggregator.aggregate(result.findings);
+          result.candidates = result.candidates ?? result.findings;
+          result.findings = workflow.findings.filter((finding) => finding.agentId === result.agentId);
         }
-        files.push({
+        return {
           path: change.path,
+          workflow,
+          context: traceContext(context),
           changeType: change.type,
           additions: change.additions,
           deletions: change.deletions,
           results,
-        });
+        };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push({ path: change.path, error: message });
-        files.push({
+        return {
           path: change.path,
           changeType: change.type,
           additions: change.additions,
           deletions: change.deletions,
           results: [],
           error: message,
-        });
+        };
       }
-    }
+    }, (file) => Boolean(file.error) || file.results.some((result) => !result.success),
+    { ...options, concurrency: options.concurrency ?? this.config.defaultConcurrency });
 
     const rawFindings = files.flatMap((file) => file.results.flatMap((result) => result.findings));
     const findings = this.ctx.reviewAggregator.aggregate(rawFindings);
@@ -367,6 +392,31 @@ export class AgentManager extends Service<AgentManagerConfig> {
     );
     const allCostsAvailable = llmMetrics.length > 0 && llmMetrics.every((metric) => metric.estimatedCostUsd !== undefined);
     const allUsageAvailable = llmMetrics.length > 0 && llmMetrics.every((metric) => metric.totalTokens !== undefined);
+    if (memorySnapshot && this.ctx.memoryLearning) {
+      const episode: ReviewEpisode = {
+        id: 'episode:' + diff.repositoryPath + ':' + diff.baseCommit + ':' + (diff.headCommit ?? 'worktree'),
+        repository: diff.repositoryPath,
+        baseCommit: diff.baseCommit,
+        headCommit: diff.headCommit,
+        playbookVersion: memorySnapshot.version,
+        createdAt: startedAt.toISOString(),
+        success: errors.length === 0,
+        files: files.filter((file) => Boolean(file.context)).map((file) => {
+          const context = episodeContexts.get(file.path);
+          if (!context) throw new Error('Review context missing for ' + file.path);
+          const injected = methodMemory.findAllApplicable(context, memorySnapshot).methods.map(({ id, revision }) => ({ id, revision }));
+          const candidates = file.results.flatMap((result) => result.candidates ?? result.findings);
+          return {
+            path: file.path, documentHash: file.context?.documentHash, injected, candidates,
+            retained: file.workflow?.findings.map((finding) => finding.id) ?? [],
+            errors: file.results.filter((result) => !result.success).map((result) => result.error ?? 'agent failed'),
+          };
+        }),
+        feedback: [],
+      };
+      try { await this.ctx.memoryLearning.learn(episode); }
+      catch (error) { this.ctx.logger('memory-learning').warn('记忆学习失败，审查结果不受影响', { episodeId: episode.id, error: error instanceof Error ? error.message : String(error) }); }
+    }
     return {
       id: this.generateTaskId().replace('task-', 'pr-'),
       repositoryPath: diff.repositoryPath,
@@ -379,6 +429,7 @@ export class AgentManager extends Service<AgentManagerConfig> {
       duration: endedAt.getTime() - startedAt.getTime(),
       success: errors.length === 0,
       errors,
+      harness,
       experiment: {
         models: [...new Set(llmMetrics.map((metric) => metric.model))].sort(),
         promptVersions: [...new Set(llmMetrics.flatMap((metric) => metric.promptVersion ? [metric.promptVersion] : []))].sort(),
@@ -396,6 +447,7 @@ export class AgentManager extends Service<AgentManagerConfig> {
         llmDurationMs: llmMetrics.reduce((sum, metric) => sum + metric.durationMs, 0),
       },
     };
+    } finally { run.release(); }
   }
 
   /**

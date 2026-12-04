@@ -109,4 +109,6 @@ export interface LLMResponse {
   rateLimitWaitMs?: number;
   transientRetries?: number;
   transientWaitMs?: number;
+  /** Exact [startMs, endMs] wall-clock intervals spent waiting on external 429 cooldown or transient network backoff. */
+  externalWaitIntervals?: Array<[number, number]>;
 }

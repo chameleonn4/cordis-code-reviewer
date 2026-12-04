@@ -2,7 +2,7 @@ import { config } from 'dotenv';
 import { resolve } from 'node:path';
 import { Context } from 'cordis';
 import type { ReviewBaselineVariant } from '../src/plugins/services/review-baseline.js';
-import { configureOfficialLoader, createRuntimeLoaderConfig, getLoaderService, stopOfficialLoader } from './official-loader.js';
+import { configureOfficialLoader, createRuntimeLoaderConfig, getLoaderService, requireMethodMemory, stopOfficialLoader } from './official-loader.js';
 import type { GitService } from '../src/plugins/services/git.js';
 import type { ReviewBaselineService } from '../src/plugins/services/review-baseline.js';
 
@@ -31,18 +31,13 @@ function parseArgs(argv: string[]): Options {
     else if (arg === '--config') options.configPath = resolve(argv[++index] ?? '');
     else if (arg === '--variant') {
       const variant = argv[++index];
-      if (
-        variant !== 'single-model' &&
-        variant !== 'single-model-no-method' &&
-        variant !== 'four-generic-calls' &&
-        variant !== 'four-generic-calls-no-method'
-      ) {
-        throw new Error('--variant 必须选择 single-model 或 four-generic-calls 的带/不带方法版本');
+      if (variant !== 'single-model' && variant !== 'four-generic-calls') {
+        throw new Error('--variant 必须选择 single-model 或 four-generic-calls；无方法版本已移除');
       }
       options.variant = variant;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: pnpm review:baseline -- --base <commit> [--head <commit>] [--repo <path>] [--config <cordis.yml>] [--variant single-model|single-model-no-method|four-generic-calls|four-generic-calls-no-method]'
+        '用法: pnpm review:baseline -- --base <commit> [--head <commit>] [--repo <path>] [--config <cordis.yml>] [--variant single-model|four-generic-calls]'
       );
       process.exit(0);
     }
@@ -54,16 +49,14 @@ function parseArgs(argv: string[]): Options {
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const { default: Loader } = await import('@cordisjs/loader');
-  const runtimeConfig = createRuntimeLoaderConfig(
-    options.configPath,
-    options.variant.endsWith('-no-method') ? ['methodMemory'] : [],
-  );
+  const runtimeConfig = createRuntimeLoaderConfig(options.configPath);
   process.env.CORDIS_REVIEW_REPO = options.repo;
   const ctx = new Context();
   try {
     ctx.plugin(Loader, { name: 'cordis', filename: runtimeConfig.path });
     configureOfficialLoader(ctx);
     await ctx.start();
+    requireMethodMemory(ctx);
     const git = getLoaderService<GitService>(ctx, 'git');
     const reviewBaseline = getLoaderService<ReviewBaselineService>(ctx, 'reviewBaseline');
     const diff = await git.getDiff(options.base, options.head);

@@ -1,3 +1,4 @@
+import { createSourceDocument } from '../src/context/document.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Context } from 'cordis';
 import { FindingCategory } from '../src/types/index.js';
@@ -16,15 +17,8 @@ describe('MethodMemoryService', () => {
     ctx.plugin(MethodMemoryService);
     await ctx.start();
     const reviewContext: AgentContext = {
-      filePath: 'src/query.ts',
-      relativePath: 'src/query.ts',
-      extension: '.ts',
-      content: 'db.query(`SELECT * FROM users WHERE id = ${id}`);',
-      lines: 1,
-      size: 52,
+      ...createSourceDocument('src/query.ts', 'db.query(`SELECT * FROM users WHERE id = ${id}`);'),
       changedLines: [1],
-      diff: '+db.query(`SELECT * FROM users WHERE id = ${id}`);',
-      contextLevel: 'file',
     };
     const result = ctx.methodMemory.findApplicable(reviewContext, FindingCategory.SECURITY_VULNERABILITY);
 

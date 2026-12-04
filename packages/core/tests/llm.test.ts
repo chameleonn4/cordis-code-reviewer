@@ -10,6 +10,22 @@ describe('LLMService', () => {
     ctx = undefined;
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  it('selects bcilite with its separate credential and fifteen request slots', async () => {
+    vi.stubEnv('BCILITE_API_KEY', 'test-lite-key');
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bcilite' });
+    await ctx.start();
+    expect(ctx.llm.config).toMatchObject({ baseURL: 'http://10.101.169.111:18080/v1', apiKeyEnv: 'BCILITE_API_KEY', model: 'bcilab-lite' });
+    expect(ctx.llm.experimentSettings.maxConcurrentRequests).toBe(15);
+    expect(ctx.llm.experimentSettings.maxTokens).toBe(131072);
+    expect(ctx.llm.experimentSettings.rateLimitRetryBaseDelayMs).toBe(10000);
+    expect(ctx.llm.experimentSettings.rateLimitRetryMaxDelayMs).toBe(10000);
+    expect(ctx.llm.experimentSettings.rateLimitRetryMaxAttempts).toBe(-1);
+    expect(ctx.llm.experimentSettings.rateLimitRetryPolicy).toBe('wait_until_recovered');
+    expect(ctx.llm.experimentSettings.transientRetryMaxAttempts).toBe(-1);
   });
 
   it('selects the AIXJ profile through the LLM Cordis plugin and allows model overrides', async () => {
@@ -120,10 +136,10 @@ describe('LLMService', () => {
       model: 'test-model',
       temperature: 0.25,
       maxTokens: 4096,
-      rateLimitRetryPolicy: 'fixed_delay_max_retries',
-      rateLimitRetryBaseDelayMs: 300000,
-      rateLimitRetryMaxDelayMs: 300000,
-      rateLimitRetryMaxAttempts: 5,
+      rateLimitRetryPolicy: 'wait_until_recovered',
+      rateLimitRetryBaseDelayMs: 10000,
+      rateLimitRetryMaxDelayMs: 10000,
+      rateLimitRetryMaxAttempts: -1,
       maxConcurrentRequests: 3,
       transientRetryMaxAttempts: 2,
       transientRetryBaseDelayMs: 5000,
@@ -189,6 +205,36 @@ describe('LLMService', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the original file request pending through repeated 429s until recovery', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('BCILITE_API_KEY', 'test-recovery-key');
+    const payloads: unknown[] = [];
+    let calls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((_url, init) => {
+      payloads.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(
+        ++calls <= 7
+          ? new Response('rate limited', { status: 429, headers: { 'Retry-After': '60' } })
+          : new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'bcilab-lite' }))
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    ctx = new Context();
+    ctx.plugin(LLMService, { provider: 'bcilite' });
+    await ctx.start();
+    const pending = ctx.llm.askDetailed('review src/original.ts');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    await expect(pending).resolves.toMatchObject({ content: 'ok', rateLimitRetries: 7, rateLimitWaitMs: 70000 });
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+    expect(payloads.every((payload) => JSON.stringify(payload) === JSON.stringify(payloads[0]))).toBe(true);
+  });
+
   it('keeps non-429 HTTP errors fail-fast', async () => {
     vi.stubEnv('TEST_LLM_API_KEY', 'test-key');
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
@@ -206,6 +252,48 @@ describe('LLMService', () => {
 
     await expect(ctx.llm.askDetailed('fail')).rejects.toThrow('LLM API错误 (400)');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps bcilite network failures pending at ten second intervals until recovery', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('BCILITE_API_KEY', 'network-recovery-key');
+    let calls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => {
+      if (++calls <= 5) return Promise.reject(new TypeError('fetch failed'));
+      return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'bcilab-lite' })));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    ctx = new Context(); ctx.plugin(LLMService, { provider: 'bcilite' }); await ctx.start();
+    const pending = ctx.llm.askDetailed('original file');
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(40001);
+    await expect(pending).resolves.toMatchObject({ content: 'ok', transientRetries: 5, transientWaitMs: 50000 });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('pauses both immediate and queued dispatch while saving in-flight responses', async () => {
+    vi.stubEnv('TEST_LLM_API_KEY', 'pause-test-key');
+    let finish!: (response: Response) => void;
+    const response = () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], model: 'test-model' }));
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
+      .mockImplementation(() => Promise.resolve(response()));
+    vi.stubGlobal('fetch', fetchMock);
+    ctx = new Context(); ctx.plugin(LLMService, { baseURL: 'https://pause.invalid', apiKeyEnv: 'TEST_LLM_API_KEY', maxConcurrentRequests: 1 }); await ctx.start();
+    const first = ctx.llm.askDetailed('in flight');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const queued = ctx.llm.askDetailed('queued');
+    ctx.llm.setRequestsPaused(true);
+    finish(response());
+    await expect(first).resolves.toMatchObject({ content: 'ok' });
+    const afterPause = ctx.llm.askDetailed('new while paused');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ctx.llm.concurrencyStatus).toMatchObject({ active: 0, waiting: 2 });
+    ctx.llm.setRequestsPaused(false);
+    await Promise.all([queued, afterPause]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('retries transient network failures with separate metrics', async () => {
@@ -367,11 +455,11 @@ describe('LLMService', () => {
     await lowerCap.start();
     capReduced = true;
 
-    releaseResponses[0]!();
-    releaseResponses[1]!();
+    releaseResponses[0]();
+    releaseResponses[1]();
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    releaseResponses[2]!();
+    releaseResponses[2]();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
     expect(maximumAfterReduction).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 15));
@@ -379,7 +467,7 @@ describe('LLMService', () => {
 
     for (const release of releaseResponses.slice(3)) release();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
-    releaseResponses[4]!();
+    releaseResponses[4]();
     await Promise.all(pending);
     await lowerCap.stop();
   });
@@ -424,7 +512,7 @@ describe('LLMService', () => {
 
     await Promise.all([firstCall, secondCall]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(requestTimes[1]! - requestTimes[0]!).toBeGreaterThanOrEqual(900);
+    expect(requestTimes[1] - requestTimes[0]).toBeGreaterThanOrEqual(900);
     await second.stop();
   });
 
@@ -452,5 +540,68 @@ describe('LLMService', () => {
 
     await expect(pending).rejects.toThrow('LLM 请求已取消');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies AIMD multiplicative decrease on 429, staggers wakeups, and additively recovers', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('TEST_LLM_API_KEY', 'aimd-test-key');
+    let calls = 0;
+    const dispatchTimes: number[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      calls++;
+      dispatchTimes.push(Date.now());
+      if (calls === 1) {
+        return new Response('rate limit exceeded', { status: 429, headers: { 'Retry-After': '1' } });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: `ok-${calls}` } }], model: 'test-model' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    ctx = new Context();
+    ctx.plugin(LLMService, {
+      baseURL: 'https://llm.aimd.invalid',
+      apiKeyEnv: 'TEST_LLM_API_KEY',
+      model: 'test-model',
+      maxConcurrentRequests: 4,
+      rateLimitRetryBaseDelayMs: 1_000,
+      rateLimitRetryMaxDelayMs: 1_000,
+      rateLimitRetryMaxAttempts: 3,
+      aimdRecoverySuccesses: 3,
+      staggerMinMs: 200,
+      staggerMaxMs: 200,
+    });
+    await ctx.start();
+
+    expect(ctx.llm.concurrencyStatus.effectiveMax).toBe(4);
+    // 1. Trigger a 429 -> multiplicative decrease 4 -> 2
+    const firstRetry = ctx.llm.askDetailed('r1');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ctx.llm.concurrencyStatus.effectiveMax).toBe(2);
+    expect(ctx.llm.concurrencyStatus.aimdDownshifts).toBe(1);
+
+    // 2. Queue 2 more requests during cooldown -> they must wake staggered (>= 200ms apart)
+    const r2 = ctx.llm.askDetailed('r2');
+    const r3 = ctx.llm.askDetailed('r3');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.all([firstRetry, r2, r3]);
+
+    // Verify staggered dispatch after cooldown: 2nd post-cooldown call waited >= 200ms after 1st
+    expect(dispatchTimes.length).toBe(4);
+    expect(dispatchTimes[2] - dispatchTimes[1]).toBeGreaterThanOrEqual(200);
+    // After 3 consecutive successes (retried r1, r2, r3), AIMD additively recovers 2 -> 3
+    expect(ctx.llm.concurrencyStatus.effectiveMax).toBe(3);
+
+    // 3. 3 more successes recover 3 -> 4
+    const secondWave = Promise.all([
+      ctx.llm.askDetailed('r4'),
+      ctx.llm.askDetailed('r5'),
+      ctx.llm.askDetailed('r6'),
+    ]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await secondWave;
+    expect(ctx.llm.concurrencyStatus.effectiveMax).toBe(4);
   });
 });

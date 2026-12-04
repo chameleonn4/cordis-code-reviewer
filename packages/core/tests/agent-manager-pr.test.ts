@@ -3,8 +3,9 @@ import { Context, Service } from 'cordis';
 import { AgentManager } from '../src/plugins/services/agent-manager.js';
 import { AgentRegistry } from '../src/plugins/services/agent-registry.js';
 import { GitService } from '../src/plugins/services/git.js';
-import { ContextProvider } from '../src/plugins/services/context-provider.js';
+import { installHarness } from './helpers/harness.js';
 import { ReviewAggregator } from '../src/plugins/services/review-aggregator.js';
+import { EvidenceVerifierService, ReviewWorkflowService } from '../src/plugins/services/review-workflow.js';
 import { BaseAgent } from '../src/plugins/agents/base-agent.js';
 import type { AgentContext, AgentConfig } from '../src/types/agent.js';
 import type { GitDiffInfo } from '../src/plugins/services/git.js';
@@ -13,6 +14,7 @@ import type { ReviewFinding } from '../src/types/index.js';
 class CaptureAgent extends BaseAgent {
   static [Service.provide] = 'captureAgent';
   lastContext?: AgentContext;
+  candidates: ReviewFinding[] = [];
 
   constructor(ctx: Context, config?: Partial<AgentConfig>) {
     super(ctx, {
@@ -25,7 +27,7 @@ class CaptureAgent extends BaseAgent {
 
   protected analyze(context: AgentContext): Promise<ReviewFinding[]> {
     this.lastContext = context;
-    return Promise.resolve([]);
+    return Promise.resolve(this.candidates);
   }
 }
 
@@ -57,8 +59,10 @@ describe('AgentManager - PR 文件变更调度', () => {
     ctx = new Context();
     ctx.plugin(AgentRegistry);
     ctx.plugin(GitService, { repoPath: process.cwd() });
-    ctx.plugin(ContextProvider);
+    installHarness(ctx);
     ctx.plugin(ReviewAggregator);
+    ctx.plugin(EvidenceVerifierService);
+    ctx.plugin(ReviewWorkflowService);
     ctx.plugin(CaptureAgent);
     ctx.plugin(AgentManager, { defaultConcurrency: 1 });
     await ctx.start();
@@ -89,15 +93,14 @@ describe('AgentManager - PR 文件变更调度', () => {
     expect(result.findings).toHaveLength(0);
     expect(agent.lastContext).toMatchObject({
       filePath: 'src/example.ts',
-      content: 'const value = 2;\n',
-      oldContent: 'const value = 1;\n',
+      policy: { id: 'file', version: '1.0.0' },
+      snippets: [{ kind: 'file', content: 'const value = 2;', source: { side: 'head', startLine: 1, endLine: 1, revision: 'head-sha' } }],
       changeType: 'modified',
       changedLines: [1],
       additions: 1,
       deletions: 1,
     });
-    expect(agent.lastContext?.metadata).toMatchObject({
-      source: 'local-git-diff',
+    expect(agent.lastContext?.repository).toMatchObject({
       baseCommit: 'base-sha',
       headCommit: 'head-sha',
     });
@@ -107,8 +110,10 @@ describe('AgentManager - PR 文件变更调度', () => {
     ctx = new Context();
     ctx.plugin(AgentRegistry);
     ctx.plugin(GitService, { repoPath: process.cwd() });
-    ctx.plugin(ContextProvider);
+    installHarness(ctx);
     ctx.plugin(ReviewAggregator);
+    ctx.plugin(EvidenceVerifierService);
+    ctx.plugin(ReviewWorkflowService);
     ctx.plugin(FailingAgent);
     ctx.plugin(AgentManager, { defaultConcurrency: 1 });
     await ctx.start();
@@ -134,5 +139,39 @@ describe('AgentManager - PR 文件变更调度', () => {
     expect(result.errors).toEqual([
       { path: 'src/failing.ts', error: 'failingAgent: deliberate test failure' },
     ]);
+  });
+
+  it('runs the shared workflow for plugin candidates and keeps rejection decisions in the file report', async () => {
+    ctx = new Context();
+    ctx.plugin(AgentRegistry);
+    ctx.plugin(GitService);
+    installHarness(ctx);
+    ctx.plugin(ReviewAggregator);
+    ctx.plugin(EvidenceVerifierService);
+    ctx.plugin(ReviewWorkflowService);
+    ctx.plugin(CaptureAgent);
+    ctx.plugin(AgentManager, { defaultConcurrency: 2 });
+    await ctx.start();
+    const agent = ctx.get('captureAgent') as CaptureAgent;
+    const good: ReviewFinding = {
+      id: 'good', agentId: 'captureAgent', type: 'bug', severity: 'warning',
+      message: 'Value is incorrect.', file: 'src/example.ts', line: 1, code: 'const value = 2;',
+    };
+    agent.candidates = [good, { ...good, id: 'bad', code: 'invented code' }];
+    const result = await ctx.agentManager.reviewPullRequest({
+      repositoryPath: '/fixture', baseCommit: 'base', headCommit: 'head',
+      totalAdditions: 1, totalDeletions: 0, files: [{
+        path: 'src/example.ts', type: 'added', newContent: 'const value = 2;',
+        diff: '@@ -0,0 +1 @@\n+const value = 2;', additions: 1, deletions: 0, changedLines: [1],
+      }],
+    });
+    expect(result.success).toBe(true);
+    expect(result.findings).toHaveLength(1);
+    expect(result.files[0].workflow?.rejected).toHaveLength(1);
+    expect(result.files[0].workflow?.rejected?.[0]).toMatchObject({
+      status: 'rejected', reason: 'evidence-not-found', finding: { id: 'bad' },
+    });
+    expect(result.files[0].results[0].findings).toHaveLength(1);
+    expect(result.files[0].results[0].candidates).toHaveLength(2);
   });
 });

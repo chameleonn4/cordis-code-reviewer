@@ -1,28 +1,35 @@
+import { renderContext, traceContext } from '../../context/document.js';
 import { Context, Service } from 'cordis';
+import { assertCompleteReviewResponse, reviewRetryPrompt, reviewRetryTokens } from './review-response.js';
+import type { LLMResponse } from '../../types/index.js';
 import { FindingCategory, type ReviewFinding } from '../../types/index.js';
 import type { AgentContext, LLMCallMetrics } from '../../types/agent.js';
 import type { GitDiffInfo } from './git.js';
+import type { ResolvedHarness } from '../../types/harness.js';
 import type { ReviewMethod } from '../../method-memory/catalog.v1.js';
+import type { WorkflowResult } from '../../types/workflow.js';
+import { reviewWithProgress, type FileReviewOptions } from './review-progress.js';
 import type {} from './context-provider.js';
 import type {} from './review-aggregator.js';
+import type {} from './review-workflow.js';
 import type {} from './method-memory.js';
 import type {} from './llm.js';
 
 export type ReviewBaselineVariant =
   | 'single-model'
-  | 'single-model-no-method'
-  | 'four-generic-calls'
-  | 'four-generic-calls-no-method';
+  | 'four-generic-calls';
 
 export interface BaselineRunResult {
   variant: ReviewBaselineVariant;
   repositoryPath: string;
   baseCommit: string;
   headCommit?: string;
-  contextLevel: string;
+  contextPolicy: string;
+  harness?: ResolvedHarness;
   promptVersion: string;
-  methodCatalogVersion: string | null;
+  methodCatalogVersion: string;
   findings: ReviewFinding[];
+  workflow?: Array<{ path: string; result: WorkflowResult }>;
   calls: LLMCallMetrics[];
   promptTokens?: number;
   completionTokens?: number;
@@ -49,11 +56,42 @@ interface ModelFinding {
   confidence?: number;
 }
 
+
+function parseModelFindings(response: string): ModelFinding[] {
+  const match = response.match(/\{[\s\S]*\}/);
+  if (!match) {
+    const preview = response.trim().replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(preview
+      ? `Model response is missing a JSON object (preview: ${preview})`
+      : 'Model response content is empty');
+  }
+  const parsed = JSON.parse(match[0]) as { findings?: ModelFinding[] };
+  if (!Array.isArray(parsed.findings)) throw new Error('Model response findings must be an array');
+  return parsed.findings;
+}
+
+function validConfidence(value: number | undefined): boolean {
+  return Number.isFinite(value) && (value ?? -1) >= 0 && (value ?? 2) <= 1;
+}
+
+function validModelFinding(
+  finding: ModelFinding,
+  methods: Map<string, ReviewMethod>,
+  requiredCategory?: FindingCategory,
+): boolean {
+  if (!finding || typeof finding.message !== 'string' || !Number.isInteger(finding.line) || finding.line < 1) return false;
+  if (!['critical', 'error', 'warning', 'info'].includes(finding.severity)) return false;
+  if (!Object.values(FindingCategory).includes(finding.category)) return false;
+  if (requiredCategory && finding.category !== requiredCategory) return false;
+  const method = finding.methodId ? methods.get(finding.methodId) : undefined;
+  if (methods.size && (!method || method.category !== finding.category)) return false;
+  if (!validConfidence(finding.confidence)) return false;
+  return true;
+}
+
 const PROMPT_VERSIONS: Record<ReviewBaselineVariant, string> = {
-  'single-model': 'single-model-all-categories.v3',
-  'single-model-no-method': 'single-model-all-categories-no-method.v1',
-  'four-generic-calls': 'four-generic-category-calls.v3',
-  'four-generic-calls-no-method': 'four-generic-category-calls-no-method.v1',
+  'single-model': 'single-model-all-categories.v4',
+  'four-generic-calls': 'four-generic-category-calls.v4',
 };
 
 declare module 'cordis' {
@@ -67,44 +105,45 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
     llm: { required: true },
     contextProvider: { required: true },
     reviewAggregator: { required: true },
-    methodMemory: { required: false },
+    reviewWorkflow: { required: true },
+    methodMemory: { required: true },
   };
 
   constructor(ctx: Context, config: Record<string, never> = {}) {
     super(ctx, config);
   }
 
-  async run(diff: GitDiffInfo, variant: ReviewBaselineVariant): Promise<BaselineRunResult> {
+  async run(diff: GitDiffInfo, variant: ReviewBaselineVariant, options: FileReviewOptions = {}): Promise<BaselineRunResult> {
     const startedAt = Date.now();
     const findings: ReviewFinding[] = [];
+    const workflow: Array<{ path: string; result: WorkflowResult }> = [];
     const calls: LLMCallMetrics[] = [];
     const errors: BaselineRunResult['errors'] = [];
-    const contexts: AgentContext[] = [];
+    const run = await this.ctx.contextProvider.bindReview();
+    const harness = run.snapshot;
+    try {
 
-    for (const change of diff.files) {
+    await reviewWithProgress(diff.files, (change) => change.path, async (change) => {
+      const fileErrors: BaselineRunResult['errors'] = [];
       try {
-        contexts.push(await this.ctx.contextProvider.createFileContext(change, diff));
+        const context = await this.ctx.contextProvider.createFileContext(change, diff, run);
+        const candidates: ReviewFinding[] = [];
+        const categories = variant.startsWith('single-model') ? [undefined] : Object.values(FindingCategory);
+        for (const category of categories) {
+          const result = await this.reviewContext(context, variant, category);
+          calls.push(...result.calls);
+          candidates.push(...result.findings);
+          fileErrors.push(...result.errors);
+        }
+        const result = this.ctx.reviewWorkflow.run(context, candidates);
+        workflow.push({ path: change.path, result });
+        findings.push(...result.findings);
       } catch (error) {
-        errors.push({ path: change.path, error: this.errorText(error) });
+        fileErrors.push({ path: change.path, error: this.errorText(error) });
       }
-    }
-
-    for (const context of contexts) {
-      if (variant === 'single-model' || variant === 'single-model-no-method') {
-        const result = await this.reviewContext(context, variant);
-        calls.push(...result.calls);
-        findings.push(...result.findings);
-        errors.push(...result.errors);
-        continue;
-      }
-
-      for (const category of Object.values(FindingCategory)) {
-        const result = await this.reviewContext(context, variant, category);
-        calls.push(...result.calls);
-        findings.push(...result.findings);
-        errors.push(...result.errors);
-      }
-    }
+      errors.push(...fileErrors);
+      return fileErrors.length > 0;
+    }, (failed) => failed, options);
 
     const aggregated = this.ctx.reviewAggregator.aggregate(findings);
     const allCostsAvailable = calls.length > 0 && calls.every((call) => call.estimatedCostUsd !== undefined);
@@ -114,12 +153,12 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
       repositoryPath: diff.repositoryPath,
       baseCommit: diff.baseCommit,
       headCommit: diff.headCommit,
-      contextLevel: contexts[0]?.contextLevel ?? 'file',
+      contextPolicy: harness.context.id,
+      harness,
       promptVersion: PROMPT_VERSIONS[variant],
-      methodCatalogVersion: variant.endsWith('-no-method')
-        ? null
-        : (this.ctx.get('methodMemory') as typeof this.ctx.methodMemory | undefined)?.version ?? null,
+      methodCatalogVersion: this.ctx.methodMemory.version,
       findings: aggregated,
+      workflow: workflow.sort((left, right) => left.path.localeCompare(right.path)),
       calls,
       promptTokens: allUsageAvailable ? calls.reduce((sum, call) => sum + (call.promptTokens ?? 0), 0) : undefined,
       completionTokens: allUsageAvailable ? calls.reduce((sum, call) => sum + (call.completionTokens ?? 0), 0) : undefined,
@@ -131,6 +170,7 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
       success: errors.length === 0,
       errors,
     };
+    } finally { run.release(); }
   }
 
   private async reviewContext(
@@ -140,21 +180,12 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
   ): Promise<{ findings: ReviewFinding[]; calls: LLMCallMetrics[]; errors: BaselineRunResult['errors'] }> {
     const calls: LLMCallMetrics[] = [];
     let lastError: unknown;
-    const useMethods = !variant.endsWith('-no-method');
-    const methodMemory = useMethods
-      ? this.ctx.get('methodMemory') as typeof this.ctx.methodMemory | undefined
-      : undefined;
-    if (useMethods && !methodMemory) {
-      return {
-        findings: [], calls,
-        errors: [{ path: context.relativePath, category, error: '方法论实验臂未装载 methodMemory 插件' }],
-      };
-    }
+    const methodMemory = this.ctx.methodMemory;
     const memory = category
-      ? methodMemory?.findApplicable(context, category)
-      : methodMemory?.findAllApplicable(context);
-    const methods = memory?.methods ?? [];
-    const methodCatalogVersion = memory?.catalogVersion ?? null;
+      ? methodMemory.findApplicable(context, category)
+      : methodMemory.findAllApplicable(context);
+    const methods = memory.methods;
+    const methodCatalogVersion = memory.catalogVersion;
     const methodsAvailable = methods.length > 0;
     const methodGuidance = methodsAvailable
       ? 'Use the supplied review methods as procedures, not conclusions. Every finding must cite one supplied methodId.'
@@ -163,25 +194,30 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
     const system = isSingleModel
       ? `Review the code change across four categories: Code Defect, Security Vulnerability, Maintainability and Readability, and Performance. ${methodGuidance} Return only actionable findings supported by code evidence. Do not force findings.`
       : `Review only the ${category} category. ${methodGuidance} Apply general code review reasoning without an additional specialist persona. Return only actionable findings supported by code evidence. Do not force findings.`;
-    const contextInput = this.formatContext(context);
+    const contextInput = renderContext(context);
     const methodSection = methodsAvailable
       ? `Method catalog version: ${methodCatalogVersion}\nApplicable methods:\n${methods.map((method) => this.formatMethod(method)).join('\n\n')}\n\n`
       : '';
     const methodIdRule = methodsAvailable ? 'Every finding must cite a supplied methodId. ' : '';
-    const prompt = `${methodSection}Return JSON only with shape {"findings":[{"methodId":"optional; cite a supplied ID only when the method library is provided","category":"Code Defect|Security Vulnerability|Maintainability and Readability|Performance","type":"subtype","severity":"critical|error|warning|info","message":"...","description":"...","line":1,"endLine":1,"evidence":"verbatim code","suggestion":"...","confidence":0.0}]}. ${methodIdRule}Evidence must occur in supplied changed code, and line must point to a changed line in the new file. Return {"findings":[]} when there are no findings.\n\n${category ? `Required category: ${category}\n\n` : ''}${contextInput}`;
+    const prompt = `${methodSection}Return JSON only with shape {"findings":[{"methodId":"optional; cite a supplied ID only when the method library is provided","category":"Code Defect|Security Vulnerability|Maintainability and Readability|Performance","type":"subtype","severity":"critical|error|warning|info","message":"...","description":"...","line":1,"endLine":1,"evidence":"verbatim code","suggestion":"...","confidence":0.0}]}. ${methodIdRule}Evidence must occur in supplied changed code, and line must point to a changed line in the original source ranges of the review target. For deleted files use base-side lines. Omit displayed line-number prefixes from evidence. Return {"findings":[]} when there are no findings.\n\n${category ? `Required category: ${category}\n\n` : ''}${contextInput}`;
 
+    const contextTrace = traceContext(context);
+    let previousResponse: LLMResponse | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       const callStartedAt = Date.now();
       const requestPrompt = attempt === 0
         ? prompt
-        : `${prompt}\n\nYour previous response did not match the required JSON object. Return only one valid JSON object with the exact requested schema.`;
+        : reviewRetryPrompt(prompt, previousResponse);
       let response;
       try {
         response = await this.ctx.llm.askDetailed(requestPrompt, system, {
           responseFormat: { type: 'json_object' },
+          ...(attempt > 0 && reviewRetryTokens(previousResponse, this.ctx.llm.experimentSettings?.maxTokens)
+            ? { maxTokens: reviewRetryTokens(previousResponse, this.ctx.llm.experimentSettings?.maxTokens) } : {}),
         });
       } catch (error) {
         calls.push({
+          context: contextTrace,
           model: this.ctx.llm.config.model ?? 'unknown',
           durationMs: Date.now() - callStartedAt,
           promptVersion: PROMPT_VERSIONS[variant],
@@ -194,6 +230,7 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
         };
       }
       calls.push({
+        context: contextTrace,
         model: response.model,
         finishReason: response.finishReason,
         contentLength: response.content.length,
@@ -212,6 +249,8 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
         methodCatalogVersion: methodCatalogVersion ?? undefined,
       });
       try {
+        previousResponse = response;
+        assertCompleteReviewResponse(response);
         return {
           findings: this.parseFindings(response.content, context, methods, category, methodCatalogVersion),
           calls,
@@ -219,6 +258,7 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
         };
       } catch (error) {
         lastError = error;
+        this.ctx.logger('review-response').warn('审查响应无效', { file: context.relativePath, variant, category, attempt: attempt + 1, finishReason: response.finishReason, contentLength: response.content.length, reasoningLength: response.reasoningContentLength, error: this.errorText(error) });
       }
     }
     return {
@@ -235,36 +275,11 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
     requiredCategory?: FindingCategory,
     methodCatalogVersion?: string | null,
   ): ReviewFinding[] {
-    const match = response.match(/\{[\s\S]*\}/);
-    if (!match) {
-      const preview = response.trim().replace(/\s+/g, ' ').slice(0, 160);
-      throw new Error(
-        preview
-          ? `Model response is missing a JSON object (preview: ${preview})`
-          : 'Model response content is empty',
-      );
-    }
-    const parsed = JSON.parse(match[0]) as { findings?: ModelFinding[] };
-    if (!Array.isArray(parsed.findings)) throw new Error('Model response findings must be an array');
     const methodById = new Map(methods.map((method) => [method.id, method]));
-    const validSeverities = new Set<ReviewFinding['severity']>(['critical', 'error', 'warning', 'info']);
-    const normalizedContent = context.content.replace(/\s+/g, ' ').trim();
-
-    return parsed.findings.flatMap((finding) => {
-      if (!finding || typeof finding.message !== 'string' || !Number.isInteger(finding.line) || finding.line < 1) return [];
-      if (!validSeverities.has(finding.severity) || !Object.values(FindingCategory).includes(finding.category)) return [];
-      if (requiredCategory && finding.category !== requiredCategory) return [];
+    return parseModelFindings(response).flatMap((finding) => {
+      if (!validModelFinding(finding, methodById, requiredCategory)) return [];
       const method = finding.methodId ? methodById.get(finding.methodId) : undefined;
-      const methodsEnabled = methods.length > 0;
-      if (methodsEnabled && (!method || method.category !== finding.category)) return [];
-      if (
-        !Number.isFinite(finding.confidence) ||
-        (finding.confidence ?? -1) < 0 ||
-        (finding.confidence ?? 2) > 1
-      ) return [];
       const evidence = typeof finding.evidence === 'string' ? finding.evidence : '';
-      if (evidence.length < 5 || !normalizedContent.includes(evidence.replace(/\s+/g, ' ').trim())) return [];
-      if (context.changedLines?.length && !context.changedLines.includes(finding.line)) return [];
       return [{
         id: `${finding.category}:${context.relativePath}:${finding.line}:${finding.message}`,
         type: finding.type ?? finding.category,
@@ -286,14 +301,6 @@ export class ReviewBaselineService extends Service<Record<string, never>> {
         },
       }];
     });
-  }
-
-  private formatContext(context: AgentContext): string {
-    const related = context.repositoryContext?.relatedFiles?.map((file) =>
-      `\nFile: ${file.path}\n\`\`\`\n${file.content}\n\`\`\``,
-    ).join('\n') ?? '';
-    if (context.contextLevel === 'diff') return `File: ${context.relativePath}\nContext level: diff\n\`\`\`diff\n${context.diff ?? context.content}\n\`\`\``;
-    return `File: ${context.relativePath}\nContext level: ${context.contextLevel ?? 'file'}\nNew file content:\n\`\`\`\n${context.content}\n\`\`\`\nOld file content:\n\`\`\`\n${context.oldContent ?? ''}\n\`\`\`\nDiff:\n\`\`\`diff\n${context.diff ?? ''}\n\`\`\`${related}`;
   }
 
   private formatMethod(method: ReviewMethod): string {

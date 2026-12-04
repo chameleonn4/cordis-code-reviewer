@@ -1,3 +1,4 @@
+import { createSourceDocument } from '../src/context/document.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Context } from 'cordis';
 import { AgentPool } from '../src/plugins/services/agent-pool.js';
@@ -7,12 +8,7 @@ import type { AgentContext } from '../src/types/agent.js';
 
 function makeContext(index: number): AgentContext {
   return {
-    filePath: `file-${index}.ts`,
-    relativePath: `file-${index}.ts`,
-    content: 'export const value = 1;',
-    extension: '.ts',
-    lines: 1,
-    size: 23,
+    ...createSourceDocument(`file-${index}.ts`, 'export const value = 1;'),
     metadata: { delayMs: 15 },
   };
 }

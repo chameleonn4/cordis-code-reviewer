@@ -1,0 +1,41 @@
+# Context policy refactor — 2026-11-10
+
+- Read ub-mode and local Windows tool constraints.
+- Inspected Harness lifecycle, context construction, prompt consumers, Git access and tests. No AGENTS.md was found.
+- Saved pre-existing source/config/test/doc state outside the repository before editing; unrelated changes remain in place.
+- Baseline: 21 test files / 70 tests passed. Fixed a Windows GBK decode issue in the backup script by explicitly decoding Git filenames as UTF-8.
+- Scope: replace old context hierarchy with four policies and traceable snippets. No token budgets, large-file tests or development-set ranking.
+
+- Added local-Git policy behavior tests first; observed expected missing-module failure.
+- Deleted legacy GitContext plugin and old hierarchy tests, then introduced source ranges, hashes, ordered selections and four policies.
+- Migrated both model prompt consumers, evidence validation, repository method retrieval, configuration, demo fixtures and existing tests.
+- A patch transport failed before execution; subsequent edits were scoped and read back.
+
+- Added strict policy configuration validation and removed the legacy public code fields instead of maintaining a fallback path.
+- Registered the four policies in the existing Harness registry; bound documents inherit the selected identity and are frozen before consumers receive them.
+- Replaced both model inputs with the shared numbered renderer. Added context traces to successful calls, validation retries and failures alongside provider usage.
+- Added the no-model context inspection CLI, updated exports, Loader configuration, demos, result/report field names and usage documentation.
+- Added TypeScript as a runtime parser dependency and the matching Vitest coverage provider; updated the pnpm lockfile.
+- Ran the official Loader smoke test against a local HTTP mock: six requests; strategy switching, unload/reload, lease handling and independent contexts passed.
+- Detected that the first mutator worker command failed before executing tests because its copied tsconfig could not resolve extends. Discarded that apparent all-killed result.
+- Added scripts/context-mutation-check.cjs: resolves the real Vitest entry point and materializes inherited compiler options only in private mutation-worker configs. Verified normal and mutant runs actually execute tests.
+- Added behavioral assertions for default policies, base/head hunk endpoints, merged/adjacent/separated line windows, stable ordering, namespace callers, unrelated evidence rejection, anonymous declarations and nested symbol boundaries.
+- Replaced an unnecessary partial ranking map with a complete related-kind type; removed a redundant AST end-position subtraction. Kept the selected source semantics covered by tests.
+- Added precise-source deduplication checks and a mixed declaration/window case after real mutation survivors identified missing assertions.
+- Ran offline checks on cached React PR 31844 and three.js PR 31402, chosen for small changed-file counts, without calling a model or reading reference findings.
+- Observed slow reverse discovery caused by a separate Git process per source file. Added batch-object read tests first, saw the expected missing-method failure, then introduced batched Git cat-file reads with per-document caching.
+- Tested UTF-8 source bytes, missing objects, a batch boundary, invalid repository paths and worktree reads; re-ran policy checks successfully. Rebuilt dist before repeating the Loader exports.
+- Split Git diff file collection from getDiff after the CRAP check found it above the strict threshold. Existing diff behavior tests passed after the split.
+- Added cache stability and no-false-unreadable diagnostics tests after checking the batch-reader mutations.
+- Checked legal empty-string ES import names rather than treating their nullish fallback mutation as equivalent; its mutant is killed by the added assertion.
+- Formatted only new context files, new tests and new scripts. Left existing unrelated formatting intact.
+- Removed the four obsolete generated dist/plugins/harness/git-context files after confirming no active reference needed them.
+- Added verify-exports.mjs. All eight real-PR/policy exports passed: twenty documents, 196 snippets, exact commit/source/line/hash/reason/trace checks; two complete evidence-first repeat exports matched byte-for-byte.
+- Re-ran the full test suite with V8 coverage: 23 files / 95 tests pass. New context-module lines and functions are fully covered.
+- Ran crapper with actual coverage on the context modules, policy registration and Git source; maximum CRAP is 9.0 and no score is >=10. Dryer at 0.8 found no duplicate candidates in the new context code.
+- Ran real context mutations and targeted survivor checks; retained raw reports and a separate explanation of equivalent nullish/string mutants. Forced the default-parameter mutation without the coverage gate because V8 line mapping had marked its signature uncovered; the test kills it.
+- Re-ran build, typecheck, Loader smoke and git diff --check; only pre-existing line-ending conversion notices remain.
+- Saved task-changes.json by comparing with the pre-task snapshot, copied quality reports and retained reproducible PR exports. No pre-existing changes were reset or discarded.
+- No commit or push was made: the initial worktree already contained dependent, overlapping Harness and review changes. A standalone commit of only this task would omit required uncommitted dependencies; committing all changes would include unrelated work.
+- Final full mutation run: 200 sites, 194 killed, five equivalent nullish/string survivors, one LCOV-signature site. That signature mutation was separately killed without the coverage gate; no non-equivalent survivor remains in the inspected context modules. Saved the full-run counts separately from the targeted validation to avoid inflating the score.
+- Final artifact checks confirmed the obsolete source/test/dist plugin is absent, the 196 PR snippets are accounted for, CRAP maximum remains 9.0, and changes to every saved pre-task source file are included in the task inventory.

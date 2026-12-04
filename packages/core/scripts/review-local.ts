@@ -1,7 +1,7 @@
 import { config } from 'dotenv';
 import { resolve } from 'node:path';
 import { Context } from 'cordis';
-import { configureOfficialLoader, createRuntimeLoaderConfig, getLoaderService, stopOfficialLoader } from './official-loader.js';
+import { configureOfficialLoader, createRuntimeLoaderConfig, getLoaderService, requireMethodMemory, stopOfficialLoader } from './official-loader.js';
 import type { GitService } from '../src/plugins/services/git.js';
 import type { AgentManager } from '../src/plugins/services/agent-manager.js';
 
@@ -48,6 +48,7 @@ async function main(): Promise<void> {
     ctx.plugin(Loader, { name: 'cordis', filename: runtimeConfig.path });
     configureOfficialLoader(ctx);
     await ctx.start();
+    requireMethodMemory(ctx);
     const git = getLoaderService<GitService>(ctx, 'git');
     const agentManager = getLoaderService<AgentManager>(ctx, 'agentManager');
     const diff = await git.getDiff(options.base, options.head);
